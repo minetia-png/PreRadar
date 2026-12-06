@@ -34,10 +34,42 @@
           <p id="findMsg" class="note" role="status"></p>
           <p id="findErr" class="error" role="alert"></p>
           <p class="note" id="keyHint" hidden>🔑 先に ⚙️ 設定で Claude の API キーを入れてください。</p>
+          <!-- 候補リスト（#117）: 在庫帳の書き出しなどのファイルから JAN を取り込み、選んだ品を調べる欄に入れる。ファイルはこの端末の中で読むだけ -->
+          <section id="candBox" class="cands" data-screen="pre.cands">
+            <h2 id="candHead">📥 候補リスト</h2>
+            <div class="row">
+              <label class="fileBtn"><input type="file" id="candFile" accept=".json,.csv,.md,.txt,.tsv,application/json,text/csv,text/markdown,text/plain" hidden>📥 ファイルから取り込む</label>
+              <button type="button" id="candClear" class="danger" hidden>🗑️ 候補を消す</button>
+            </div>
+            <div id="candTools" hidden>
+              <div class="row candSel">
+                <button type="button" id="candAll">全部選ぶ</button>
+                <button type="button" id="candNone">選ぶのをやめる</button>
+                <button type="button" id="candTodo">まだ調べていない品だけ</button>
+              </div>
+              <ul id="candList" class="candList"></ul>
+              <button type="button" id="candPut" class="primary">⬆ 選んだ品を調べる欄に入れる</button>
+            </div>
+            <p id="candMsg" class="note" role="status"></p>
+            <p class="note">在庫帳の「💾 ファイルに書き出す（JSON）」「📄 在庫レポート（md）」や、JAN を並べた CSV・文のファイルを読み、JAN（チェックデジットの合うもの）を候補にします。ファイルはこの端末の中で読むだけで、どこへも送りません。「調べる欄に入れる」で、選んだ品を上から 15 品まで JAN と品名で欄に入れます（入れた品は選びを外すので、もう一度押すと次の品）。AI に送るのは、そのあと「📡 調べる」を押したときの欄の文だけです。</p>
+          </section>
         </div>
         <div class="findOut">
           <div id="findResult"></div>
           <p class="note">AI がウェブを検索して、メーカーの公式の定価と、買取店が自分のサイトに載せている買取価格を調べます（1 回で検索は 10 回まで。検索 1 回 $0.01 と、読んだページの分の費用がかかります）。調べた品は 🏆 ランキングに足され、くり返し調べると表が育ちます。AI の調べはまちがうこと・古いことがあります。売る前に、店のページで値段と条件を確かめてください。</p>
+          <!-- 調べた記録（#111）: 調べた日時・調べたもの・AI が返した品を 1 回ごとに残し、メールに貼る文・Markdown・JSON に書き出す -->
+          <section id="runsBox" class="runs" hidden>
+            <h2 id="runsHead">🗂️ 調べた記録</h2>
+            <div class="row" id="runsAll">
+              <small>全部を</small>
+              <button type="button" data-act="text">📋 コピー</button>
+              <button type="button" data-act="md">📝 Markdown</button>
+              <button type="button" data-act="json">🧾 JSON</button>
+            </div>
+            <ul id="runList" class="runList"></ul>
+            <p id="runsMsg" class="note" role="status"></p>
+            <p class="note">「📋 コピー」はメールに貼れる文、「📝 Markdown」「🧾 JSON」はファイルにします（調べた日時・調べたもの・品ごとの定価と買取屋ごとの買取価格・見たページ）。記録はこの端末の中にだけ置きます。</p>
+          </section>
         </div>
       </div>
     </section>
@@ -53,12 +85,15 @@
         <p id="rankSum" class="note"></p>
         <div class="tableWrap">
           <table class="rank" id="rankTable">
-            <thead><tr><th class="num">#</th><th>品名</th><th class="num">定価</th><th class="num">買取価格</th><th class="num">差額</th><th class="num" title="差額 ÷ 定価">差（%）</th><th>買取屋</th><th id="aggHead" title="⚙️ 設定で選んだ比較サイトを開く（JAN の品だけ）">比較</th></tr></thead>
+            <thead><tr><th class="num">#</th><th>品名</th><th title="調べた記録から、いちばん高い買取価格の動き。押すと大きく出す">推移</th><th class="num">定価</th><th class="num">買取価格</th><th class="num">差額</th><th class="num" title="差額 ÷ 定価">差（%）</th><th>買取屋</th><th id="aggHead" title="⚙️ 設定で選んだ比較サイトを開く（JAN の品だけ）">比較</th></tr></thead>
             <tbody id="rankBody"></tbody>
           </table>
         </div>
         <div class="row exportAll">
           <button type="button" id="outCsv">📤 2 つの表を CSV</button>
+          <button type="button" id="outText" title="メールに貼れる文をコピー">📋 コピー</button>
+          <button type="button" id="outMd">📝 Markdown</button>
+          <button type="button" id="outJson">🧾 JSON</button>
         </div>
         <p id="listMsg" class="note" role="status"></p>
       </div>
@@ -70,6 +105,9 @@
           <button type="button" id="delItem" class="danger" aria-label="この品を消す">🗑️</button>
         </div>
         <div id="itemBody"></div>
+        <!-- 買取価格の推移（#112）。調べた記録から描く -->
+        <h3>📈 買取価格の推移</h3>
+        <div id="detailChart"></div>
         <h3>✏️ 定価を直す</h3>
         <div class="row">
           <input type="text" id="listEdit" inputmode="numeric" placeholder="定価（円）" aria-label="定価（円）">
@@ -109,6 +147,8 @@
       <h2>📦 この端末の品</h2>
       <p id="itemsNow" class="note"></p>
       <button type="button" id="clearItems" class="danger">調べた品を全部消す</button>
+      <p id="runsNow" class="note"></p>
+      <button type="button" id="clearRuns" class="danger">調べた記録を全部消す</button>
       <div class="row verRow">
         <span>🏷️ <b id="verNow"></b></span>
         <button type="button" id="checkVer">🔄 最新か確かめる</button>
@@ -118,6 +158,21 @@
       <button type="button" id="resetAll" class="danger resetRow">全部消して初期化する</button>
     </section>
   </main>
+
+  <!-- 買取価格の推移（#112）: ランキングの「推移」のサムネイルを押すと、上に重ねて大きく出す -->
+  <div id="chartBox" class="chartBox" data-screen="pre.chart" role="dialog" aria-modal="true" aria-labelledby="chartHead" hidden>
+    <div class="chartPanel">
+      <div class="row chartTop">
+        <h2 id="chartHead">📈 買取価格の推移</h2>
+        <span class="spacer"></span>
+        <button type="button" id="chartClose" aria-label="閉じる">✕</button>
+      </div>
+      <div id="chartBody"></div>
+      <div class="row">
+        <button type="button" id="chartOpen">この品を開く</button>
+      </div>
+    </div>
+  </div>
 
   <nav class="tabs" data-screen="pre.tabs">
     <button type="button" data-tab="find" class="on" aria-label="しらべる"><span class="tabIcon" aria-hidden="true">📡</span><span class="tabName">しらべる</span></button>

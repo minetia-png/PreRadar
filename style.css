@@ -43,6 +43,28 @@ main { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; }
 .found small .up, .found small .down { font-weight: 700; }
 .sources summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; color: #a83f00; font-size: 14px; }
 .sources ul { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.8; overflow-wrap: anywhere; }
+/* 候補リスト（#117） */
+.cands { margin-top: 18px; }
+.fileBtn { display: inline-flex; align-items: center; min-height: 44px; padding: 8px 12px; border: 1px solid #f1cfb4; border-radius: 10px; background: #fff; cursor: pointer; }
+.candSel { gap: 6px; margin: 6px 0; }
+.candList { list-style: none; padding: 0; margin: 6px 0 10px; max-height: 320px; overflow-y: auto; background: #fff; border: 1px solid #f1cfb4; border-radius: 12px; }
+.candList li { border-bottom: 1px solid #f6e3d3; }
+.candList li:last-child { border-bottom: 0; }
+.candList label { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 44px; padding: 4px 10px; overflow-wrap: anywhere; cursor: pointer; }
+.candList input { width: 20px; height: 20px; flex: none; }
+.candJan { font-variant-numeric: tabular-nums; font-weight: 700; }
+.candList small { color: #7a6657; font-size: 12px; }
+.candList .candDone { color: #2b8a3e; }
+#candPut { width: 100%; }
+/* 調べた記録（#111） */
+.runs { margin-top: 16px; }
+#runsAll { align-items: center; flex-wrap: wrap; }
+#runsAll small { font-size: 12px; opacity: .75; }
+.runList { list-style: none; padding: 0; margin: 8px 0; }
+.runList li { background: #fff; border: 1px solid #f1cfb4; border-radius: 12px; padding: 8px 10px; margin-bottom: 8px; }
+.runHead { overflow-wrap: anywhere; }
+.runHead small { display: block; color: #7a6657; font-size: 13px; }
+.runBtns { flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 
 /* ランキングの表（小さい画面では横に動かす） */
 .tableWrap { overflow-x: auto; -webkit-overflow-scrolling: touch; background: #fff; border: 1px solid #f1cfb4; border-radius: 12px; }
@@ -172,7 +194,7 @@ button.primary, .chip.on { box-shadow: 0 2px 6px rgba(232, 89, 12, .3); }
   /* しらべる: 左＝調べる欄（右を送っても残る）、右＝今回 調べた品と説明 */
   #findView { max-width: 1100px; }
   .findCols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); column-gap: 36px; align-items: start; }
-  .findForm { position: sticky; top: 8px; }
+  .findForm { position: sticky; top: 8px; max-height: calc(100vh - 16px); overflow-y: auto; }   /* 候補リスト（#117）で背が伸びても下まで届くように */
   .findForm > h2:first-child, .findOut h2:first-child { margin-top: 8px; }
   .findOut > #findResult:empty + .note { margin-top: 8px; }
   /* ランキング: 探す欄は横いっぱいに伸ばさない。表は行を広げる */
@@ -181,4 +203,45 @@ button.primary, .chip.on { box-shadow: 0 2px 6px rgba(232, 89, 12, .3); }
   .rank th, .rank td { padding: 9px 12px; }
   /* 1 つの品: 定価を直す欄は横いっぱいに伸ばさない */
   #detail > .row:not(.detailTop) { max-width: 560px; }
+}
+
+/* ───── 買取価格の推移（Issue #112）─────
+   ランキングの「推移」の列に小さな折れ線（サムネイル。押せる）。押すと上に重ねて大きなグラフ（#chartBox）。品を開いたときにも大きなグラフ。
+   線は主役の橙、定価は灰青の点線、点は定価超えなら緑・定価以下なら灰青。押した点は輪を太くする。 */
+.spkCell { padding: 2px 4px !important; }
+.spkBtn { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; min-height: 44px; border-radius: 8px; }
+.spkBtn small { display: inline !important; font-size: 11px !important; white-space: nowrap; }
+.spk { display: block; flex: none; }
+.spk .line, .chartSvg .line { fill: none; stroke: #e8590c; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.chartSvg .line { stroke-width: 2.5; }
+.spk .list, .chartSvg .list { stroke: #51607a; stroke-width: 1; stroke-dasharray: 4 3; }
+.spk .dot { fill: #e8590c; }
+.spk .dot.up, .chartSvg .pt.up circle:not(.hit) { fill: #2b8a3e; }
+.spk .dot.down, .chartSvg .pt.down circle:not(.hit) { fill: #51607a; }
+.chartSvg .pt circle:not(.hit) { fill: #e8590c; stroke: #fff; stroke-width: 1.5; }
+.chartSvg .pt .hit { fill: transparent; stroke: none; }
+.chartSvg .pt { cursor: pointer; outline: none; }
+.chartSvg .pt.on circle:not(.hit), .chartSvg .pt:focus-visible circle:not(.hit) { stroke: #2b1d12; stroke-width: 2.5; r: 6.5; }
+.chartSvg .grid { stroke: #f6e3d3; stroke-width: 1; }
+.chartSvg .ax, .chartSvg .listTx { font-size: 12px; fill: #7a6657; font-variant-numeric: tabular-nums; }
+.chartSvg .listTx { fill: #51607a; }
+.chartWrap { background: #fff; border: 1px solid #f1cfb4; border-radius: 12px; padding: 6px 0; overflow-x: auto; box-shadow: var(--shadow); }
+.chartWrap svg { display: block; max-width: 100%; height: auto; }
+.chartTip { min-height: 1.6em; font-size: 14px; font-variant-numeric: tabular-nums; margin: 6px 2px 10px; }
+.chartTable { min-width: 0 !important; }
+#detailChart { margin-bottom: 8px; }
+/* 上に重ねる窓（スマホは画面いっぱい、PC は真ん中に 760px まで） */
+.chartBox { position: fixed; inset: 0; z-index: 50; background: rgba(43, 29, 18, .45); display: flex; align-items: center; justify-content: center; padding: calc(8px + env(safe-area-inset-top)) 8px calc(8px + env(safe-area-inset-bottom)); }
+.chartPanel { background: #fff8f1; border-radius: 16px; width: 100%; max-width: 760px; max-height: 100%; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 10px 14px 16px; box-shadow: 0 8px 30px rgba(0, 0, 0, .35); }
+.chartTop h2 { margin: 4px 0; font-size: 17px; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+@media (prefers-color-scheme: dark) {
+  .chartPanel { background: #1d140d; }
+  .chartWrap { background: #2a1d13; border-color: #4d3524; }
+  .chartSvg .grid { stroke: #3d2a1d; }
+  .chartSvg .ax { fill: #c9b3a2; }
+  .spk .list, .chartSvg .list { stroke: #a9b6cc; }
+  .chartSvg .listTx, .spk .dot.down, .chartSvg .pt.down circle:not(.hit) { fill: #a9b6cc; }
+  .spk .dot.up, .chartSvg .pt.up circle:not(.hit) { fill: #69db7c; }
+  .chartSvg .pt circle:not(.hit) { stroke: #1d140d; }
+  .chartSvg .pt.on circle:not(.hit), .chartSvg .pt:focus-visible circle:not(.hit) { stroke: #f6e9dd; }
 }

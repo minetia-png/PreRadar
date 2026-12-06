@@ -10,20 +10,20 @@
 
   // ---- IndexedDB（kv・items）。開けないときは開いている間だけ覚える ----
   const DB_NAME = "crypto_lab_preradar";
-  const STORES = ["kv", "items"];
+  const STORES = ["kv", "items", "runs"];   // runs: 調べた記録（#111。版 2 で足した）
   const mem = Object.fromEntries(STORES.map((s) => [s, new Map()]));
   let dbp = null, memOnly = false;
   function db() {
     if (!dbp) {
       dbp = new Promise((resolve, reject) => {
         if (!window.indexedDB) { reject(new Error("IndexedDB がありません")); return; }
-        const req = indexedDB.open(DB_NAME, 1);
+        const req = indexedDB.open(DB_NAME, 2);
         req.onupgradeneeded = () => {
           const d = req.result;
           if (!d.objectStoreNames.contains("kv")) d.createObjectStore("kv");
           for (const s of STORES.slice(1)) if (!d.objectStoreNames.contains(s)) d.createObjectStore(s, { keyPath: "id" });
         };
-        req.onsuccess = () => resolve(req.result);
+        req.onsuccess = () => { req.result.onversionchange = () => req.result.close(); resolve(req.result); };   // 新しい版のタブが開き直すのを止めない（#111 で版 2 に）
         req.onerror = () => reject(req.error);
         req.onblocked = () => reject(new Error("IndexedDB が開けません（ほかのタブが使っています）"));
         // iPhone の Safari で open の返事が来ないことがある。4 秒で見切る
@@ -71,6 +71,8 @@
   let settings = { apiKey: "", model: C.DEFAULT_MODEL, agg: C.AGG_DEFAULT, shops: C.SHOP_IDS.slice() };
   let spend = { usd: 0, calls: 0 };
   let items = [];
+  let runs = [];           // 調べた記録（#111）。新しい順
+  let cands = [];          // 候補リスト（#117）: [{ jan, name, qty, on }]。kv の "cands" に置く
   let busy = false;
   let last = null;         // この前に調べた結果: { ids, note, sources }
   const ui = { tab: "find", count: C.DEFAULT_COUNT, board: "over", sort: "pct", q: "", open: null };
@@ -118,7 +120,16 @@
     const ids = [];
     for (const it of items) if (keys.has(C.itemKey(it))) { ids.push(it.id); await put("items", it); }
     for (const id of before.keys()) if (!items.some((it) => it.id === id)) await del("items", id);   // 上限で落ちた古い品
+    await keepRun(C.runOf(got, { at: Date.now(), query, count, model: settings.model, shops: settings.shops, sources: rep.sources }));
     return { ids, note: got.note, sources: rep.sources };
+  }
+  /** 調べた記録（#111）を 1 つ足す。上限を超えたら古い記録から落とす。残せなくても、調べた品は捨てない。 */
+  async function keepRun(run) {
+    runs.unshift(run);
+    try {
+      await put("runs", run);
+      while (runs.length > C.MAX_RUNS) await del("runs", runs.pop().id);
+    } catch (e) { /* 記録だけ残せなかった */ }
   }
 
   // ---- タブ ----
@@ -150,6 +161,8 @@
     $("countChips").innerHTML = chipsHtml(C.COUNTS.map((n) => [n, n + " 品"]), ui.count, "data-count");
     $("goBtn").disabled = busy;
     $("keyHint").hidden = !!settings.apiKey;
+    renderRuns();
+    renderCands();
     if (!last) { $("findResult").innerHTML = ""; return; }
     const got = last.ids.map((id) => items.find((it) => it.id === id)).filter(Boolean);
     $("findResult").innerHTML = "<h2>📋 今回 調べた品（" + got.length + "）</h2>" +
@@ -199,6 +212,112 @@
     }
   });
 
+  // ---- 候補リスト（#117）: 在庫帳の書き出しなどから JAN を取り込み、選んだ品を調べる欄に入れる ----
+  // ファイルはこの端末の中で読むだけ。AI へ送るのは、欄に入れたあと人が「📡 調べる」を押したときだけ（今までと同じ道）。
+  const CANDS_SHOWN = 300;
+  const doneJans = () => new Set(items.map((it) => it.jan).filter(Boolean));
+  async function saveCands() { await put("kv", cands, "cands").catch(() => {}); }
+  function renderCands() {
+    const done = doneJans(), on = cands.filter((c) => c.on).length;
+    $("candHead").textContent = "📥 候補リスト" + (cands.length ? "（" + cands.length + "・選んだ " + on + "・調べ済み " + cands.filter((c) => done.has(c.jan)).length + "）" : "");
+    $("candClear").hidden = !cands.length;
+    $("candTools").hidden = !cands.length;
+    $("candPut").disabled = !on || busy;
+    $("candList").innerHTML = cands.slice(0, CANDS_SHOWN).map((c, i) =>
+      '<li><label><input type="checkbox" data-cand="' + i + '"' + (c.on ? " checked" : "") + '> <span class="candJan">' + esc(c.jan) + "</span>" +
+      (c.name ? " " + esc(c.name) : "") + (c.qty !== null ? "<small>× " + c.qty + "</small>" : "") + (done.has(c.jan) ? '<small class="candDone">✓ 調べ済み</small>' : "") + "</label></li>").join("") +
+      (cands.length > CANDS_SHOWN ? '<li class="note">ほか ' + (cands.length - CANDS_SHOWN) + " 品（「全部選ぶ」などは、ここに出ていない品にも効きます）</li>" : "");
+  }
+  $("candFile").addEventListener("change", async () => {
+    const f = $("candFile").files && $("candFile").files[0];
+    $("candFile").value = "";
+    if (!f) return;
+    if (f.size > C.IMPORT_MAX) { $("candMsg").textContent = "⚠️ ファイルが大きすぎます（20 MB まで）"; return; }
+    let text;
+    try { text = await f.text(); } catch (e) { $("candMsg").textContent = "⚠️ ファイルを読めませんでした"; return; }
+    const got = C.parseJanList(text);
+    if (!got.list.length) { $("candMsg").textContent = "⚠️ JAN が 1 つも見つかりませんでした（候補は変えていません）" + (got.skipped ? "。JAN でないコードが " + got.skipped + " 件ありました" : ""); return; }
+    const m = C.mergeCands(cands, got.list);
+    cands = m.list;
+    await saveCands();
+    $("candMsg").textContent = "📥 " + (got.kind === "stock" ? "在庫帳のファイル" : "ファイル") + "から JAN " + got.list.length + " 件を読み、" + m.added + " 件を候補に足しました" +
+      (got.list.length > m.added ? "（ほかは、もう候補にあった品）" : "") + (got.skipped ? "。JAN でないコード・チェックの合わない数 " + got.skipped + " 件は外しました" : "") +
+      (cands.length >= C.MAX_CANDS ? "。候補は " + C.MAX_CANDS + " 品までです" : "");
+    renderCands();
+  });
+  $("candList").addEventListener("change", async (e) => {
+    const b = e.target.closest("[data-cand]");
+    const c = b && cands[+b.dataset.cand];
+    if (!c) return;
+    c.on = b.checked;
+    await saveCands();
+    renderCands();
+  });
+  async function pickCands(fn) {
+    const done = doneJans();
+    for (const c of cands) c.on = fn(c, done);
+    await saveCands();
+    renderCands();
+  }
+  $("candAll").addEventListener("click", () => pickCands(() => true));
+  $("candNone").addEventListener("click", () => pickCands(() => false));
+  $("candTodo").addEventListener("click", () => pickCands((c, done) => !done.has(c.jan)));
+  $("candPut").addEventListener("click", async () => {
+    const q = C.candQuery(cands.filter((c) => c.on));
+    if (!q.jans.length) return;
+    if ($("query").value.trim() && !confirm("調べる欄の今の文を、選んだ品（" + q.jans.length + " 品）に置き換えますか？")) return;
+    $("query").value = q.text;
+    ui.count = q.count;
+    const put1 = new Set(q.jans);
+    for (const c of cands) if (put1.has(c.jan)) c.on = false;
+    await saveCands();
+    renderFind();
+    const left = cands.filter((c) => c.on).length;
+    $("candMsg").textContent = "⬆ " + q.jans.length + " 品を調べる欄に入れ、品の数を " + q.count + " にしました。「📡 調べる」を押すと AI に送ります" + (left ? "（まだ選んだ品が " + left + " 品あります。調べ終えたら、もう一度押すと次の品）" : "");
+    $("query").focus();
+  });
+  $("candClear").addEventListener("click", async () => {
+    if (!confirm("候補リスト（" + cands.length + " 品）を消しますか？（調べた品・ランキングは残ります）")) return;
+    cands = [];
+    await saveCands();
+    $("candMsg").textContent = "";
+    renderCands();
+  });
+
+  // ---- 調べた記録（#111）: 1 回ごとにコピー（メールに貼る文）・Markdown・JSON。全部をまとめても書き出せる ----
+  const RUNS_SHOWN = 30;
+  function renderRuns() {
+    $("runsBox").hidden = !runs.length;
+    $("runsHead").textContent = "🗂️ 調べた記録（" + runs.length + "）";
+    $("runList").innerHTML = runs.slice(0, RUNS_SHOWN).map((r) =>
+      '<li><div class="runHead"><b>' + esc(C.localTime(r.at)) + "</b> " + esc(r.query) + "<small>" + r.items.length + " 品" + (r.shops ? "・使う買取屋を絞った" : "") + "</small></div>" +
+      '<div class="row runBtns"><button type="button" data-run="' + esc(r.id) + '" data-act="text">📋 コピー</button><button type="button" data-run="' + esc(r.id) + '" data-act="md">📝 Markdown</button>' +
+      '<button type="button" data-run="' + esc(r.id) + '" data-act="json">🧾 JSON</button><button type="button" class="danger" data-run="' + esc(r.id) + '" data-act="del" aria-label="この記録を消す">🗑️</button></div></li>').join("") +
+      (runs.length > RUNS_SHOWN ? '<li class="note">ほか ' + (runs.length - RUNS_SHOWN) + " 回（上の「全部を」の書き出しには入ります）</li>" : "");
+  }
+  // 書き出す。kind: text（コピー）・md・json。list は記録の並び（新しい順）。書くときは古い順にする
+  function outRuns(list, kind, base) {
+    const ordered = list.slice().sort((a, b) => (a.at || 0) - (b.at || 0));
+    if (kind === "text") return copyText(C.runsText(ordered), $("runsMsg"));
+    if (kind === "md") return saveFile(C.runsMarkdown(ordered), C.fileName(base, "md"), "text/markdown", $("runsMsg"));
+    return saveFile(C.runsJson(ordered), C.fileName(base, "json"), "application/json", $("runsMsg"));
+  }
+  $("runsAll").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-act]");
+    if (b && runs.length) outRuns(runs, b.dataset.act, "preradar_runs_" + C.localDate(Date.now()));
+  });
+  $("runList").addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-run]");
+    if (!b) return;
+    const r = runs.find((x) => x.id === b.dataset.run);
+    if (!r) return;
+    if (b.dataset.act !== "del") { outRuns([r], b.dataset.act, "preradar_" + C.localDate(r.at) + "_" + r.query); return; }
+    if (!confirm("この記録（" + C.localTime(r.at) + "）を消しますか？（ランキングの品は残ります）")) return;
+    runs = runs.filter((x) => x.id !== r.id);
+    await del("runs", r.id).catch(() => {});
+    renderRuns();
+  });
+
   // ---- ランキング ----
   // 行の横の比較サイトのリンク（#109）。人が押したときだけブラウザが開く。JAN の無い品は「—」
   function aggCell(jan) {
@@ -226,16 +345,17 @@
       (C.allShops(settings.shops) ? "" : "　🏪 使う買取屋を " + settings.shops.length + " / " + C.SHOP_IDS.length + " に絞っています（⚙️ 設定）" +
         (pk.hidden ? "。選んだ店の買取価格が無くて外した品が " + pk.hidden + " 品あります。" : "。"));
     $("aggHead").textContent = (C.AGGS.find((a) => a[0] === settings.agg) || C.AGGS[0])[1];
+    const hist = C.buildHistory(runs, settings.shops), byId = new Map(items.map((it) => [it.id, it]));
     $("rankBody").innerHTML = list.length ? list.map((r, i) =>
       "<tr><td class=\"num\">" + (i + 1) + '</td><td><button type="button" class="link" data-item="' + esc(r.id) + '">' + esc(r.name) + "</button></td>" +
-      '<td class="num">' + esc(C.yen(r.listPrice)) + '</td><td class="num">' + esc(C.yen(r.price)) + '</td><td class="num ' + pctClass(r) + '">' + esc(C.signedYen(r.diff)) +
+      sparkCell(r, hist, byId.get(r.id)) + '<td class="num">' + esc(C.yen(r.listPrice)) + '</td><td class="num">' + esc(C.yen(r.price)) + '</td><td class="num ' + pctClass(r) + '">' + esc(C.signedYen(r.diff)) +
       '</td><td class="num ' + pctClass(r) + '"><b>' + esc(C.signedPctText(r.gap)) + "</b><small>" + esc(C.pctText(r.pct)) + "</small></td><td>" + esc(r.shop) + (r.shops > 1 ? "<small>ほか " + (r.shops - 1) + " 店</small>" : "") + "</td>" +
       aggCell(r.jan) + "</tr>").join("")
-      : '<tr><td colspan="8" class="note">' + (!items.length ? "まだ品がありません。📡 しらべる で調べると、ここに並びます"
+      : '<tr><td colspan="9" class="note">' + (!items.length ? "まだ品がありません。📡 しらべる で調べると、ここに並びます"
         : !settings.shops.length ? "使う買取屋が 1 つも選ばれていません（⚙️ 設定で選んでください）" : "この表に入る品がありません") + "</td></tr>";
     const lack = pk.items.filter((it) => !C.rowOf(it));
     $("listMsg").innerHTML = lack.length ? "定価が分からない品: " + lack.slice(0, 30).map((it) => '<button type="button" class="link" data-item="' + esc(it.id) + '">' + esc(it.name) + "</button>").join("、") : "";
-    $("outCsv").disabled = !rk.over.length && !rk.near.length;
+    for (const id of ["outCsv", "outText", "outMd", "outJson"]) $(id).disabled = !rk.over.length && !rk.near.length;
   }
   $("boardChips").addEventListener("click", (e) => {
     const b = e.target.closest("[data-board]");
@@ -251,6 +371,8 @@
   });
   $("search").addEventListener("input", () => { ui.q = $("search").value; renderRank(); });
   $("listBox").addEventListener("click", (e) => {
+    const c = e.target.closest("[data-chart]");
+    if (c) { openChart(c.dataset.chart); return; }
     const b = e.target.closest("[data-item]");
     if (!b) return;
     ui.open = b.dataset.item;
@@ -258,6 +380,93 @@
     $("main").scrollTop = 0;
   });
   $("outCsv").addEventListener("click", () => saveFile(C.toCsv(C.rank(shownItems().items, 0, ui.sort)), C.fileName("preradar_" + C.localDate(Date.now()), "csv"), "text/csv", $("listMsg")));
+  // 今の表（キーワード・使う買取屋・並べ順のまま）を、メールに貼る文・Markdown・JSON に（#111）
+  const rankOpt = () => ({ now: Date.now(), sort: ui.sort, shops: settings.shops, q: ui.q.trim() });
+  const nowRank = () => C.rank(shownItems().items, 0, ui.sort);
+  $("outText").addEventListener("click", () => copyText(C.rankText(nowRank(), rankOpt()), $("listMsg")));
+  $("outMd").addEventListener("click", () => saveFile(C.rankMarkdown(nowRank(), rankOpt()), C.fileName("preradar_rank_" + C.localDate(Date.now()), "md"), "text/markdown", $("listMsg")));
+  $("outJson").addEventListener("click", () => saveFile(C.rankJson(nowRank(), rankOpt()), C.fileName("preradar_rank_" + C.localDate(Date.now()), "json"), "application/json", $("listMsg")));
+
+  // ---- 買取価格の推移（#112）: 表にはサムネイル、押すと上に重ねて大きく。点は調べた記録（runs）から ----
+  // 大きなグラフは入れ物の幅で描く（viewBox を固定して縮めると字も縮んで読めないため。tech_stack の「ライブラリ無しの折れ線グラフ」を元にした。2026-12-06）
+  function sparkCell(r, hist, it) {
+    const pts = it ? C.historyOf(hist, it, settings.shops) : [];
+    if (!pts.length) return '<td class="note">—</td>';
+    return '<td class="spkCell"><button type="button" class="spkBtn" data-chart="' + esc(r.id) + '" aria-label="' + esc(r.name) + ' の買取価格の推移を大きく出す（' + pts.length + ' 回）">' +
+      C.sparkSvg(pts, r.listPrice) + "<small>" + pts.length + " 回</small></button></td>";
+  }
+  let chartPts = [];        // いま描いている点（説明を出すため）
+  let chartList = null;     // その定価
+  function chartHtml(it, width) {
+    chartPts = C.historyOf(C.buildHistory(runs, settings.shops), it, settings.shops);
+    chartList = it.listPrice || null;
+    if (!chartPts.length) return '<p class="note">選んだ買取屋の買取価格がまだありません。</p>';
+    const prices = chartPts.map((p) => p.price), first = chartPts[0], lastP = chartPts[chartPts.length - 1];
+    const h = ['<p class="note">' + chartPts.length + " 回（" + esc(C.localTime(first.at)) + (chartPts.length > 1 ? " 〜 " + esc(C.localTime(lastP.at)) : "") + "）。いちばん高い買取価格" +
+      (C.allShops(settings.shops) ? "" : "（使う買取屋で）") + "の動き。最高 " + esc(C.yen(Math.max(...prices))) + "・最低 " + esc(C.yen(Math.min(...prices))) +
+      (chartPts.length > 1 ? "・はじめから " + esc(C.signedYen(lastP.price - first.price)) : "") + "</p>"];
+    h.push('<div class="chartWrap">' + C.chartSvg(chartPts, chartList, { width: width - 2, height: Math.round(Math.min(320, Math.max(200, width * 0.55))) }) + "</div>");
+    h.push('<p class="chartTip" role="status">' + esc("点を押すと、その回の値を出します。最新: " + C.pointText(lastP, chartList)) + "</p>");
+    if (chartPts.length < 2) h.push('<p class="note">まだ 1 回だけです。📡 調べる・🔁 調べ直すをくり返すと、点が増えて線になります。</p>');
+    h.push('<div class="tableWrap"><table class="rank chartTable"><thead><tr><th>調べた日時</th><th class="num">いちばん高い買取</th><th>買取屋</th><th class="num">差（%）</th></tr></thead><tbody>' +
+      chartPts.slice().reverse().map((p) => {
+        const g = chartList ? C.gapPctOf(p.price, chartList) : null;
+        return "<tr><td>" + esc(C.localTime(p.at)) + '</td><td class="num">' + esc(C.yen(p.price)) + "</td><td>" + esc(p.shop) + '</td><td class="num' + (g === null ? "" : g > 0 ? " up" : " down") + '">' + esc(C.signedPctText(g)) + "</td></tr>";
+      }).join("") + "</tbody></table></div>");
+    h.push('<p class="note">点は「🗂️ 調べた記録」から作ります（同じ JAN か同じ品名の品）。記録を消すと、その回の点も消えます。定価は点線（' + (chartList ? esc(C.yen(chartList)) : "不明") + "）。</p>");
+    return h.join("");
+  }
+  function renderDetailChart(it) {
+    $("detailChart").innerHTML = chartHtml(it, Math.max(260, $("detailChart").clientWidth || $("itemBody").clientWidth || 600));
+  }
+  let chartId = null;
+  function renderChart() {
+    const it = items.find((x) => x.id === chartId);
+    if (!it) { closeChart(); return; }
+    $("chartHead").textContent = "📈 " + it.name;
+    $("chartBody").innerHTML = chartHtml(it, Math.max(260, $("chartBody").clientWidth || 600));
+  }
+  function openChart(id) {
+    chartId = id;
+    $("chartBox").hidden = false;
+    renderChart();
+    $("chartClose").focus();
+  }
+  function closeChart() {
+    const id = chartId;
+    chartId = null;
+    $("chartBox").hidden = true;
+    const b = id && document.querySelector('[data-chart="' + CSS.escape(id) + '"]');
+    if (b) b.focus();
+  }
+  $("chartClose").addEventListener("click", closeChart);
+  $("chartBox").addEventListener("click", (e) => { if (e.target === $("chartBox")) closeChart(); });
+  $("chartOpen").addEventListener("click", () => {
+    const id = chartId;
+    closeChart();
+    ui.open = id;
+    show("rank");
+  });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("chartBox").hidden) closeChart(); });
+  // 点を押す・指す・キーで選ぶと、その回の値を下に出す（大きなグラフと、品を開いたときのグラフの両方）
+  function tipFor(e) {
+    const g = e.target.closest && e.target.closest(".chartSvg [data-i]");
+    if (!g) return;
+    const p = chartPts[+g.dataset.i], tip = g.closest(".chartWrap") && g.closest(".chartWrap").nextElementSibling;
+    if (!p || !tip) return;
+    for (const x of document.querySelectorAll(".chartSvg .pt.on")) x.classList.remove("on");
+    g.classList.add("on");
+    tip.textContent = C.pointText(p, chartList);
+  }
+  for (const ev of ["click", "mouseover", "focusin"]) document.addEventListener(ev, tipFor);
+  let resizeT = 0;
+  window.addEventListener("resize", () => {
+    clearTimeout(resizeT);
+    resizeT = setTimeout(() => {
+      if (chartId) renderChart();
+      else if (ui.tab === "rank" && ui.open) { const it = openItem(); if (it) renderDetailChart(it); }   // 定価の欄は書き直さない（キーボードが出ても幅が変わるため）
+    }, 200);
+  });
 
   // ---- 1 つの品 ----
   const openItem = () => items.find((it) => it.id === ui.open) || null;
@@ -285,6 +494,7 @@
     if (links.length) h.push('<h3>↗ 比較サイトで自分で確かめる</h3><p class="checkLinks">' + links.map((l) => '<a href="' + esc(l.url) + '" target="_blank" rel="noopener noreferrer">' + esc(l.name) + "</a>").join("") + '</p><p class="note">押すと、ブラウザがそのサイトを開きます（この app からは読みに行きません）。</p>');
     h.push('<p class="note">' + (it.at ? esc(new Date(it.at).toLocaleString("ja-JP")) + " に調べた" : "") + (it.model ? "（🤖 " + esc(it.model) + "）" : "") + "。AI の調べはまちがうこと・古いことがあります。売る前に、店のページで値段と条件を確かめてください。</p>");
     $("itemBody").innerHTML = h.join("");
+    renderDetailChart(it);
     $("listEdit").value = it.listPrice ? String(it.listPrice) : "";
     $("redo").disabled = busy;
   }
@@ -350,6 +560,26 @@
     }
   }
 
+  // 文をコピーする（メールに貼るため）。クリップボードの API が使えないブラウザは、隠した欄を選んでコピー
+  async function copyText(text, msg) {
+    try {
+      await navigator.clipboard.writeText(text);
+      msg.textContent = "📋 コピーしました。メールなどに貼り付けられます";
+      return;
+    } catch (e) { /* 下のやり方で */ }
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+    ta.remove();
+    msg.textContent = ok ? "📋 コピーしました。メールなどに貼り付けられます" : "コピーできませんでした（Markdown か JSON のファイルで書き出してください）";
+  }
+
   // ---- 設定 ----
   function renderSettings() {
     $("apiKey").value = settings.apiKey ? "••••••••" + settings.apiKey.slice(-4) : "";
@@ -364,6 +594,8 @@
     $("spendNow").textContent = C.usd(spend.usd) + "（" + spend.calls + " 回。返事に付く使ったトークン数と検索の回数から、この端末で数えた概算。本当の請求は Anthropic の Console で）";
     $("itemsNow").textContent = items.length + " 品（" + C.MAX_ITEMS + " 品まで。超えると古い品から落とします）";
     $("clearItems").disabled = !items.length;
+    $("runsNow").textContent = "調べた記録 " + runs.length + " 回（" + C.MAX_RUNS + " 回まで。超えると古い記録から落とします。書き出しは 📡 しらべる の「🗂️ 調べた記録」から）";
+    $("clearRuns").disabled = !runs.length;
     $("verNow").textContent = C.shortVersion(C.APP_VERSION);
   }
   async function saveSettings() { await put("kv", settings, "settings"); }
@@ -434,8 +666,14 @@
     await clearStore("items");
     renderSettings();
   });
+  $("clearRuns").addEventListener("click", async () => {
+    if (!confirm("調べた記録（" + runs.length + " 回）を、この端末から全部消します。ランキングの品は残ります。よいですか？")) return;
+    runs = [];
+    await clearStore("runs");
+    renderSettings();
+  });
   $("resetAll").addEventListener("click", async () => {
-    if (!confirm("API キーと調べた品を、この端末から全部消します。よいですか？")) return;
+    if (!confirm("API キーと調べた品・調べた記録を、この端末から全部消します。よいですか？")) return;
     for (const s of STORES) mem[s].clear();
     try { (await db()).close(); } catch (e) { /* 開けていなければそのまま */ }
     await new Promise((resolve) => { const r = indexedDB.deleteDatabase(DB_NAME); r.onsuccess = r.onerror = r.onblocked = () => resolve(); });
@@ -519,6 +757,9 @@
     const sp = await get("kv", "spend").catch(() => null);
     if (sp && typeof sp === "object") spend = { usd: +sp.usd || 0, calls: +sp.calls || 0 };
     items = ((await all("items").catch(() => [])) || []).map(C.loadItem).filter(Boolean);
+    runs = ((await all("runs").catch(() => [])) || []).map(C.loadRun).filter(Boolean).sort((a, b) => (b.at || 0) - (a.at || 0));
+    const cs = await get("kv", "cands").catch(() => null);
+    cands = Array.isArray(cs) ? cs.map(C.loadCand).filter(Boolean).slice(0, C.MAX_CANDS) : [];
     show(items.length ? "rank" : "find");
   }
   start().catch((err) => { document.body.textContent = "起動できませんでした: " + err; });

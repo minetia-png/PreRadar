@@ -8,7 +8,7 @@
   "use strict";
 
   // アプリのバージョン。sw.js の VERSION と同じ文字にする（テストで確かめる）。中身を変えたら両方を上げる。
-  const APP_VERSION = "crypto_lab_preradar-v8";
+  const APP_VERSION = "crypto_lab_preradar-v11";
   function parseSwVersion(text) {
     const m = /const VERSION = "([^"]+)"/.exec(String(text || ""));
     return m ? m[1] : null;
@@ -369,6 +369,349 @@
     }
     return "﻿" + rows.map((r) => r.map(csvCell).join(",")).join("\r\n") + "\r\n";
   }
+  // ---- 調べた記録（Issue #111）: 「📡 調べる」「調べ直す」のたびに、調べた日時・調べたもの・AI が返した品をそのまま残す ----
+  // 品の表（items）は同じ品を新しい中身で置き換えるので、いつ何を調べて何が返ったかは、ここにだけ残る。
+  const MAX_RUNS = 300;
+  /** 1 回の調べを、残す形にする。got は parseReply の返り、meta は { at, query, count, model, shops, sources }。 */
+  function runOf(got, meta) {
+    const m = obj(meta), g = obj(got);
+    return {
+      id: newId(), at: +m.at || 0, query: str(m.query, MAX_QUERY), count: +m.count || 0, model: str(m.model, 100),
+      shops: m.shops === undefined || allShops(m.shops) ? null : validShops(m.shops),
+      note: str(g.note, 500),
+      sources: arr(m.sources, 12).map((s) => ({ url: safeUrl(obj(s).url), title: str(obj(s).title, 120) })).filter((s) => s.url),
+      items: arr(g.items, 40).map(normItem).filter((it) => it.name && it.offers.length)
+    };
+  }
+  /** 置いてあった記録を読み直す（形の違うものは null）。 */
+  function loadRun(v) {
+    v = obj(v);
+    if (typeof v.id !== "string" || !v.id || !Array.isArray(v.items)) return null;
+    const r = runOf(v, v);
+    r.id = v.id;
+    return r;
+  }
+  /** "2026-12-06 13:05"（この端末の時刻）。 */
+  function localTime(ms) {
+    if (!ms) return "";
+    const d = new Date(ms);
+    return localDate(ms) + " " + String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+  }
+  const shopNames = (sel) => (sel ? sel.map((id) => (id === OTHER_SHOP ? "その他の店" : (SHOPS.find((s) => s.id === id) || {}).name)).filter(Boolean).join("、") : "全部");
+  const sortedOffers = (it) => (it.offers || []).slice().sort((a, b) => b.price - a.price);
+  const mdCell = (x) => String(x === null || x === undefined ? "" : x).replace(/\|/g, "\\|").replace(/[\r\n]+/g, " ");
+  /** 1 品の差（いちばん高い店で）。定価が無ければ ""。 */
+  function gapText(it) {
+    const r = rowOf(Object.assign({}, it, { id: "" }));
+    return r ? signedYen(r.diff) + "・" + signedPctText(r.gap) : "";
+  }
+
+  /** 記録をメールに貼れる文にする（記号の少ないふつうの文）。runs は新しい順でも古い順でもよい（渡した順に書く）。 */
+  function runsText(runs) {
+    const out = [];
+    for (const run of runs || []) {
+      out.push("■ " + localTime(run.at) + "　調べたもの: " + run.query);
+      out.push("　品 " + run.items.length + "・使う買取屋 " + shopNames(run.shops) + (run.model ? "・" + run.model : ""));
+      run.items.forEach((it, i) => {
+        const b = bestOffer(it);
+        out.push("");
+        out.push((i + 1) + ". " + it.name + (it.jan ? "（JAN " + it.jan + "）" : ""));
+        out.push("   定価 " + (it.listPrice ? yen(it.listPrice) : "不明") + "　いちばん高い買取 " + (b ? yen(b.price) + "（" + b.shop + "）" : "なし") + (gapText(it) ? "　差 " + gapText(it) : ""));
+        for (const o of sortedOffers(it)) out.push("   ・" + o.shop + " " + yen(o.price) + (o.cond ? "（" + o.cond + "）" : "") + (o.url ? " " + o.url : ""));
+        if (it.listUrl) out.push("   定価のページ " + it.listUrl);
+        if (it.note) out.push("   メモ: " + it.note);
+      });
+      if (run.note) out.push("", "AI のひとこと: " + run.note);
+      out.push("", "");
+    }
+    out.push("（プレ値レーダーで AI が調べた値です。まちがい・古い値があり得ます。売る前に店のページで確かめてください）");
+    return out.join("\n");
+  }
+  /** 記録を Markdown にする（調べた 1 回ごとに見出しと表）。 */
+  function runsMarkdown(runs) {
+    const out = ["# プレ値レーダー 調べた記録", ""];
+    for (const run of runs || []) {
+      out.push("## " + localTime(run.at) + " " + mdCell(run.query), "");
+      out.push("- 調べた日時: " + localTime(run.at), "- 調べたもの: " + mdCell(run.query), "- 品の数: " + run.items.length, "- 使う買取屋: " + mdCell(shopNames(run.shops)));
+      if (run.model) out.push("- モデル: " + run.model);
+      out.push("", "| # | 品名 | JAN | 定価 | いちばん高い買取 | 買取屋 | 差額 | 差（%） |", "|---:|---|---|---:|---:|---|---:|---:|");
+      run.items.forEach((it, i) => {
+        const b = bestOffer(it), r = rowOf(Object.assign({}, it, { id: "" }));
+        out.push("| " + [i + 1, mdCell(it.name), it.jan, it.listPrice ? yen(it.listPrice) : "不明", b ? yen(b.price) : "", mdCell(b ? b.shop : ""), r ? signedYen(r.diff) : "", r ? signedPctText(r.gap) : ""].join(" | ") + " |");
+      });
+      out.push("");
+      for (const it of run.items) {
+        out.push("### " + mdCell(it.name), "");
+        if (it.listPrice || it.listUrl) out.push("- 定価: " + (it.listPrice ? yen(it.listPrice) : "不明") + (it.listNote ? "（" + mdCell(it.listNote) + "）" : "") + (it.listUrl ? " <" + it.listUrl + ">" : ""));
+        for (const o of sortedOffers(it)) out.push("- " + mdCell(o.shop) + ": " + yen(o.price) + (o.cond ? "（" + mdCell(o.cond) + "）" : "") + (o.url ? " <" + o.url + ">" : ""));
+        if (it.note) out.push("- メモ: " + mdCell(it.note));
+        out.push("");
+      }
+      if (run.note) out.push("> AI のひとこと: " + mdCell(run.note), "");
+      if (run.sources.length) out.push("調べたページ:", "", ...run.sources.map((s) => "- [" + mdCell(s.title || s.url).replace(/[[\]]/g, "") + "](" + s.url + ")"), "");
+    }
+    out.push("_AI が調べた値です。まちがい・古い値があり得ます。売る前に店のページで確かめてください。_", "");
+    return out.join("\n");
+  }
+  /** 記録を JSON にする（あとで読み込める形。品は AI が返した中身をそろえたもの）。 */
+  function runsJson(runs, now) {
+    return JSON.stringify({
+      app: "preradar", kind: "runs", version: APP_VERSION, exportedAt: new Date(now || Date.now()).toISOString(),
+      runs: (runs || []).map((r) => ({
+        searchedAt: r.at ? new Date(r.at).toISOString() : null, searchedAtLocal: localTime(r.at), query: r.query, count: r.count, model: r.model,
+        shops: r.shops ? shopNames(r.shops).split("、") : "all", note: r.note, sources: r.sources,
+        items: r.items.map((it) => ({ name: it.name, jan: it.jan || null, maker: it.maker || null, listPrice: it.listPrice, listUrl: it.listUrl || null, listNote: it.listNote || null,
+          bestPrice: bestOffer(it) ? bestOffer(it).price : null, offers: sortedOffers(it).map((o) => ({ shop: o.shop, price: o.price, url: o.url || null, cond: o.cond || null })), note: it.note || null }))
+      }))
+    }, null, 2) + "\n";
+  }
+
+  // ---- ランキングの書き出し（#111）: 今の表（絞り込み・並べ順のまま）を、メールの文・Markdown・JSON に ----
+  const BOARD_LABELS = [["over", "定価超え"], ["near", "定価に近い"]];
+  /** opt: { now, sort, shops, q } */
+  function rankText(rk, opt) {
+    const o = obj(opt), out = ["プレ値レーダー ランキング（" + localTime(o.now || Date.now()) + " 時点）", rankMeta(o)];
+    for (const [k, label] of BOARD_LABELS) {
+      out.push("", "■ " + label + "（" + rk[k].length + "）");
+      rk[k].forEach((r, i) => out.push((i + 1) + ". " + r.name + (r.jan ? "（JAN " + r.jan + "）" : "") + "\n   定価 " + yen(r.listPrice) + " → 買取 " + yen(r.price) + "（" + r.shop + "）　" + signedYen(r.diff) + "・" + signedPctText(r.gap) + (r.at ? "　調べた日 " + localDate(r.at) : "")));
+      if (!rk[k].length) out.push("（なし）");
+    }
+    out.push("", "（プレ値レーダーで AI が調べた値です。まちがい・古い値があり得ます。売る前に店のページで確かめてください）");
+    return out.join("\n");
+  }
+  function rankMeta(o) {
+    return "並べ順: " + ((SORTS.find((s) => s[0] === o.sort) || SORTS[0])[1]) + "　使う買取屋: " + shopNames(o.shops === undefined || allShops(o.shops) ? null : validShops(o.shops)) + (o.q ? "　しぼり: " + o.q : "");
+  }
+  function rankMarkdown(rk, opt) {
+    const o = obj(opt), out = ["# プレ値レーダー ランキング（" + localTime(o.now || Date.now()) + " 時点）", "", mdCell(rankMeta(o)), ""];
+    for (const [k, label] of BOARD_LABELS) {
+      out.push("## " + label + "（" + rk[k].length + "）", "", "| # | 品名 | JAN | 定価 | 買取価格 | 買取屋 | 差額 | 差（%） | 調べた日 |", "|---:|---|---|---:|---:|---|---:|---:|---|");
+      rk[k].forEach((r, i) => out.push("| " + [i + 1, mdCell(r.name), r.jan, yen(r.listPrice), yen(r.price), r.url ? "[" + mdCell(r.shop).replace(/[[\]]/g, "") + "](" + r.url + ")" : mdCell(r.shop), signedYen(r.diff), signedPctText(r.gap), r.at ? localDate(r.at) : ""].join(" | ") + " |"));
+      out.push("");
+    }
+    out.push("_AI が調べた値です。まちがい・古い値があり得ます。売る前に店のページで確かめてください。_", "");
+    return out.join("\n");
+  }
+  function rankJson(rk, opt) {
+    const o = obj(opt), row = (r, i) => ({ rank: i + 1, name: r.name, jan: r.jan || null, listPrice: r.listPrice, price: r.price, shop: r.shop, diff: r.diff, gapPct: r.gap, pct: r.pct,
+      priceUrl: r.url || null, listUrl: r.listUrl || null, searchedAt: r.at ? new Date(r.at).toISOString() : null, searchedAtLocal: localTime(r.at) });
+    return JSON.stringify({ app: "preradar", kind: "ranking", version: APP_VERSION, exportedAt: new Date(o.now || Date.now()).toISOString(),
+      sort: SORTS.some((s) => s[0] === o.sort) ? o.sort : "pct", shops: o.shops === undefined || allShops(o.shops) ? "all" : shopNames(validShops(o.shops)).split("、"), q: o.q || "",
+      over: rk.over.map(row), near: rk.near.map(row) }, null, 2) + "\n";
+  }
+
+  // ---- 買取価格の推移（Issue #112）: 調べた記録（runs）から、品ごとの「いちばん高い買取価格」を時の順に並べ、SVG の折れ線にする ----
+  // 記録に入るのは AI が返したそのままの品なので、同じ品かは itemKey（JAN か、そろえた品名）で見る。使う買取屋（#110）で絞った店の値だけを使う。
+  /** 記録の並びから、品の鍵ごとの点の並び Map<key, [{at, price, shop}]> を作る（古い順。同じ時刻は 1 つ）。sel は使う買取屋。 */
+  function buildHistory(runs, sel) {
+    const map = new Map();
+    for (const run of runs || []) {
+      const at = +obj(run).at || 0;
+      if (!at) continue;
+      for (const x of arr(obj(run).items, 40)) {
+        const b = bestOffer(withShops(x, sel));
+        if (!b) continue;
+        const k = itemKey(x);
+        if (!map.has(k)) map.set(k, []);
+        map.get(k).push({ at, price: b.price, shop: b.shop });
+      }
+    }
+    for (const list of map.values()) {
+      list.sort((a, b) => a.at - b.at);
+      for (let i = list.length - 1; i > 0; i--) if (list[i].at === list[i - 1].at) list.splice(i, 1);
+    }
+    return map;
+  }
+  const NEAR_MS = 10 * 60 * 1000;
+  /** 1 つの品の点の並び（古い順）。記録の点に、品そのもの（今の中身）の点を、近い時刻（10 分以内）の点が無ければ足す（#111 より前に調べた品のため）。 */
+  function historyOf(index, it, sel) {
+    it = obj(it);
+    const pts = ((index && index.get(itemKey(it))) || []).slice();
+    const b = bestOffer(withShops(it, sel));
+    if (b && it.at && !pts.some((p) => Math.abs(p.at - it.at) <= NEAR_MS)) {
+      pts.push({ at: it.at, price: b.price, shop: b.shop });
+      pts.sort((a, c) => a.at - c.at);
+    }
+    return pts;
+  }
+  /** 目盛り（1・2・5 × 10 の何乗かの刻み）。lo〜hi を含む、n 個ほどの値の並び。 */
+  function niceTicks(lo, hi, n) {
+    n = n || 4;
+    if (!(hi > lo)) { const d = Math.abs(lo) * 0.05 || 1; lo -= d; hi += d; }
+    const raw = (hi - lo) / n, p = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p;
+    const step = (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p;
+    const out = [];
+    for (let v = Math.floor(lo / step) * step; v <= hi + step * 1e-9; v += step) out.push(Math.round(v * 1e6) / 1e6);
+    if (out[out.length - 1] < hi) out.push(out[out.length - 1] + step);
+    return out;
+  }
+  /** 点の説明の 1 行。"2026-12-06 13:05　買取 52,000 円（買取A）　定価との差 +4.0%" */
+  function pointText(p, listPrice) {
+    return localTime(p.at) + "　買取 " + yen(p.price) + "（" + p.shop + "）" + (listPrice ? "　定価との差 " + signedPctText(gapPctOf(p.price, listPrice)) : "");
+  }
+  const r1 = (x) => Math.round(x * 10) / 10;
+  /** 表に置く小さな折れ線（サムネイル）。点が無ければ ""。定価は点線。 */
+  function sparkSvg(points, listPrice, w, h) {
+    w = w || 88; h = h || 30;
+    if (!points || !points.length) return "";
+    const vals = points.map((p) => p.price).concat(listPrice ? [listPrice] : []);
+    let lo = Math.min(...vals), hi = Math.max(...vals);
+    if (hi === lo) { lo -= 1; hi += 1; }
+    const t0 = points[0].at, t1 = points[points.length - 1].at, pad = 4;
+    const x = (at) => r1(t1 > t0 ? pad + ((at - t0) / (t1 - t0)) * (w - pad * 2) : w / 2);
+    const y = (v) => r1(pad + ((hi - v) / (hi - lo)) * (h - pad * 2));
+    const last = points[points.length - 1];
+    return '<svg class="spk" viewBox="0 0 ' + w + " " + h + '" width="' + w + '" height="' + h + '" aria-hidden="true" focusable="false">' +
+      (listPrice ? '<line class="list" x1="0" x2="' + w + '" y1="' + y(listPrice) + '" y2="' + y(listPrice) + '"/>' : "") +
+      (points.length > 1 ? '<polyline class="line" points="' + points.map((p) => x(p.at) + "," + y(p.price)).join(" ") + '"/>' : "") +
+      '<circle class="dot' + (listPrice ? (last.price > listPrice ? " up" : " down") : "") + '" cx="' + x(last.at) + '" cy="' + y(last.price) + '" r="3"/></svg>';
+  }
+  /** 大きな折れ線。横は調べた日時、縦は買取価格（円）。定価は点線。点は data-i（points の番号）と tabindex を持ち、押すと画面が説明を出す。o: { width, height } */
+  function chartSvg(points, listPrice, o) {
+    o = obj(o);
+    if (!points || !points.length) return "";
+    const W = Math.max(260, Math.round(+o.width || 600)), H = Math.max(160, Math.round(+o.height || 260));
+    const L = 70, R = 16, T = 16, B = 34;
+    const vals = points.map((p) => p.price).concat(listPrice ? [listPrice] : []);
+    const ticks = niceTicks(Math.min(...vals), Math.max(...vals), 4), lo = ticks[0], hi = ticks[ticks.length - 1];
+    const t0 = points[0].at, t1 = points[points.length - 1].at;
+    const x = (at) => r1(t1 > t0 ? L + ((at - t0) / (t1 - t0)) * (W - L - R) : L + (W - L - R) / 2);
+    const y = (v) => r1(T + ((hi - v) / (hi - lo)) * (H - T - B));
+    const short = t1 - t0 < 2 * 86400000;
+    const md = (at) => { const d = new Date(at); return (d.getMonth() + 1) + "/" + d.getDate() + (short ? " " + String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0") : ""); };
+    const h = ['<svg class="chartSvg" viewBox="0 0 ' + W + " " + H + '" width="' + W + '" height="' + H + '" role="img" aria-label="買取価格の推移（' + points.length + ' 回）">'];
+    for (const v of ticks) h.push('<line class="grid" x1="' + L + '" x2="' + (W - R) + '" y1="' + y(v) + '" y2="' + y(v) + '"/><text class="ax" x="' + (L - 6) + '" y="' + (y(v) + 4) + '" text-anchor="end">' + esc(Math.round(v).toLocaleString("ja-JP")) + "</text>");
+    h.push('<text class="ax" x="4" y="' + (T - 4) + '">円</text>');
+    const xs = points.length > 1 ? [points[0], points[points.length - 1]] : [points[0]];
+    xs.forEach((p, i) => h.push('<text class="ax" x="' + x(p.at) + '" y="' + (H - 10) + '" text-anchor="' + (xs.length === 1 ? "middle" : i === 0 ? "start" : "end") + '">' + esc(md(p.at)) + "</text>"));
+    if (listPrice) h.push('<line class="list" x1="' + L + '" x2="' + (W - R) + '" y1="' + y(listPrice) + '" y2="' + y(listPrice) + '"/><text class="listTx" x="' + (W - R) + '" y="' + (y(listPrice) - 5) + '" text-anchor="end">定価 ' + esc(yen(listPrice)) + "</text>");
+    if (points.length > 1) h.push('<polyline class="line" points="' + points.map((p) => x(p.at) + "," + y(p.price)).join(" ") + '"/>');
+    points.forEach((p, i) => h.push('<g class="pt' + (listPrice ? (p.price > listPrice ? " up" : " down") : "") + '" data-i="' + i + '" tabindex="0"><circle class="hit" cx="' + x(p.at) + '" cy="' + y(p.price) + '" r="14"/><circle cx="' + x(p.at) + '" cy="' + y(p.price) + '" r="4.5"/><title>' + esc(pointText(p, listPrice)) + "</title></g>"));
+    h.push("</svg>");
+    return h.join("");
+  }
+
+  // ---- 候補リスト（Issue #117）: 在庫帳の書き出し（JSON・在庫レポートの md・CSV）や、JAN を並べた文のファイルから JAN を取り込み、調べる欄へ入れる ----
+  // ファイルはこの端末の中で読むだけ（どこへも送らない）。AI へ送るのは、人が「調べる欄に入れる」で欄に入れて「📡 調べる」を押した品だけ。
+  const MAX_CANDS = 2000;          // 候補リストに置く JAN の上限
+  const CAND_BATCH = 15;           // 1 回で調べる欄に入れる品の数（品の数の上限 COUNTS の最大と同じ）
+  const IMPORT_MAX = 20 * 1024 * 1024;   // 読むファイルは 20 MB まで（在庫帳の読み込みと同じ）
+  /** JAN のチェックデジット（8・12・13 桁）が合うか。 */
+  function janOk(s) {
+    if (!/^(\d{8}|\d{12}|\d{13})$/.test(s)) return false;
+    const d = s.split("").map(Number), last = d.pop();
+    let sum = 0;
+    for (let i = 0; i < d.length; i++) sum += d[d.length - 1 - i] * (i % 2 === 0 ? 3 : 1);
+    return (10 - (sum % 10)) % 10 === last;
+  }
+  /** 1 つの値を JAN にする（全角・空白・ハイフンをそろえる。チェックデジットまで合うものだけ）。そうでなければ ""。 */
+  function candJan(x) { const j = janOf(x); return j && janOk(j) ? j : ""; }
+  const candName = (x) => str(typeof x === "string" ? x.replace(/[\u0000-\u001f\u007f]/g, " ") : x, 80);
+  /** JSON の中身から { jan, name, qty } を集める。在庫帳の書き出し（kind: crypto_lab.stock）は品（items）だけを、ほかは JAN・code・jan の欄を持つものを深さ 6 まで探す。 */
+  function candsFromJson(v, put) {
+    if (obj(v).kind === "crypto_lab.stock" || (Array.isArray(obj(v).items) && Array.isArray(obj(v).warehouses))) {
+      for (const it of arr(v.items, 100000)) put(obj(it).code, obj(it).name, obj(it).qty);
+      return "stock";
+    }
+    let seen = 0;
+    (function walk(x, depth) {
+      if (depth > 6 || ++seen > 200000) return;
+      if (Array.isArray(x)) { for (const y of x) walk(y, depth + 1); return; }
+      if (typeof x === "string" || typeof x === "number") { put(x, "", null); return; }
+      if (!x || typeof x !== "object") return;
+      const code = x.jan !== undefined ? x.jan : x.JAN !== undefined ? x.JAN : x.code;
+      if (code !== undefined && candJan(code)) { put(code, x.name !== undefined ? x.name : x["品名"], x.qty); return; }
+      for (const k of Object.keys(x)) walk(x[k], depth + 1);
+    })(v, 0);
+    return "json";
+  }
+  /** 表（CSV・タブ区切り・Markdown の表）か文の行から集める。見出しの行に「JAN」「コード」と「品名」があれば、その列を使う。無ければ行の中の JAN を全部拾う。 */
+  function candsFromText(text, put) {
+    let col = null;   // { jan, name, qty }
+    for (const raw of String(text).replace(/^﻿/, "").split(/\r?\n/)) {
+      const line = raw.trim();
+      if (!line || /^\|?\s*:?-{2,}/.test(line)) continue;
+      const cells = (line.includes("|") ? line.replace(/^\||\|$/g, "").split("|") : line.includes("\t") ? line.split("\t") : line.split(",")).map((c) => c.trim().replace(/^"|"$/g, "").replace(/""/g, '"').replace(/^'/, ""));
+      const head = cells.map((c) => c.normalize("NFKC").toLowerCase());
+      const ji = head.findIndex((c) => c === "jan" || c === "コード" || c === "janコード" || c === "code");
+      if (ji >= 0 && !cells.some((c) => candJan(c))) {
+        col = { jan: ji, name: head.findIndex((c) => c === "品名" || c === "name" || c === "商品名"), qty: head.findIndex((c) => c === "数" || c === "個数" || c === "qty" || c === "在庫") };
+        continue;
+      }
+      if (col && candJan(cells[col.jan])) {
+        put(cells[col.jan], col.name >= 0 ? cells[col.name] : "", col.qty >= 0 ? cells[col.qty] : null);
+        continue;
+      }
+      const flatLine = line.replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0));
+      // 前後に数字・ハイフンが続く数（日付・電話番号の一部）は拾わない（後ろ読みは古い Safari で読めないので使わない）
+      for (const m of flatLine.matchAll(/(?:^|[^\d-])(\d{13}|\d{12}|\d{8})(?=$|[^\d-])/g)) put(m[1], "", null);
+    }
+    return col ? "table" : "text";
+  }
+  /** ファイルの中身から候補を読む。返すのは { kind, list: [{ jan, name, qty }], skipped }。同じ JAN は 1 つにまとめ（数は足し、品名は先に見つかったもの）、ファイルの順。 */
+  function parseJanList(text) {
+    const map = new Map();
+    let skipped = 0;
+    const put = (code, name, qty) => {
+      const j = candJan(code);
+      if (!j) { if (code !== undefined && code !== null && String(code).trim()) skipped++; return; }
+      const n = amount(typeof qty === "string" ? qty.replace(/個$/, "") : qty);
+      const q = n !== null && n >= 0 ? Math.floor(n) : null;
+      const c = map.get(j);
+      if (!c) { if (map.size < MAX_CANDS) map.set(j, { jan: j, name: candName(name), qty: q }); return; }
+      if (!c.name) c.name = candName(name);
+      if (q !== null) c.qty = (c.qty || 0) + q;
+    };
+    text = String(text || "");
+    let kind = null, v;
+    const t = text.replace(/^﻿/, "").trim();
+    if (/^[[{]/.test(t)) { try { v = JSON.parse(t); } catch (e) { v = undefined; } }
+    if (v !== undefined) { kind = candsFromJson(v, put); skipped = kind === "json" ? 0 : skipped; }   // JSON の中を探すときは、JAN でない値は数えない
+    else kind = candsFromText(text, put);
+    return { kind, list: [...map.values()], skipped };
+  }
+  /** 置いてあった候補を読み直す。{ jan, name, qty, on }。 */
+  function loadCand(v) {
+    v = obj(v);
+    const jan = candJan(v.jan);
+    if (!jan) return null;
+    return { jan, name: candName(v.name), qty: typeof v.qty === "number" && isFinite(v.qty) && v.qty >= 0 ? Math.floor(v.qty) : null, on: v.on !== false };
+  }
+  /** 今の候補に、読んだ候補を足す。同じ JAN は品名と数を新しいもので置き換え（選びは前のまま）、新しい JAN は選んだ形で後ろに足す。added は新しく足した数。 */
+  function mergeCands(old, fresh) {
+    const out = arr(old, MAX_CANDS).map(loadCand).filter(Boolean);
+    let added = 0;
+    for (const f of fresh || []) {
+      const c = loadCand(f);
+      if (!c) continue;
+      const i = out.findIndex((x) => x.jan === c.jan);
+      if (i >= 0) { out[i].name = c.name || out[i].name; if (c.qty !== null) out[i].qty = c.qty; continue; }
+      if (out.length >= MAX_CANDS) break;
+      out.push(Object.assign(c, { on: true }));
+      added++;
+    }
+    return { list: out, added };
+  }
+  /** 選んだ候補から、調べる欄に入れる文を作る。先頭から CAND_BATCH 品まで、MAX_QUERY 字に収まるだけ。1 行 1 品「JAN 品名」（入らなければ品名を省く）。
+   *  返すのは { text, jans: 入れた JAN, count: 品の数に選ぶ値（COUNTS のうち入れた数以上の最小） }。 */
+  function candQuery(list, max) {
+    max = Math.min(+max || CAND_BATCH, CAND_BATCH);
+    const head = "次の JAN の品（1 行 1 品。品名は手元の控え）:";
+    const pick = (list || []).slice(0, max);
+    // 先に JAN だけで入る品の数を決め、残りの字数で上から品名を添える（品名で品の数が減らないように）
+    let n = 0, len = head.length;
+    while (n < pick.length && len + 1 + pick[n].jan.length <= MAX_QUERY) { len += 1 + pick[n].jan.length; n++; }
+    let spare = MAX_QUERY - len;
+    const jans = pick.slice(0, n).map((c) => c.jan);
+    const lines = pick.slice(0, n).map((c) => {
+      const nm = c.name ? " " + c.name.slice(0, 40) : "";
+      if (nm && nm.length <= spare) { spare -= nm.length; return c.jan + nm; }
+      return c.jan;
+    });
+    if (!jans.length) return { text: "", jans, count: DEFAULT_COUNT };
+    return { text: head + "\n" + lines.join("\n"), jans, count: COUNTS.find((n) => n >= jans.length) || COUNTS[COUNTS.length - 1] };
+  }
+
   function fileName(base, ext) { return (String(base || "").replace(/[\\/:*?"<>|\s]+/g, "_").slice(0, 40) || "preradar") + "." + ext; }
 
   function esc(s) {
@@ -399,7 +742,10 @@
     validModel, validKey, buildRequest, readReply, readSources, readJsonBlock, safeUrl, amount, price, janOf,
     SYSTEM, researchText, normItem, parseReply, itemKey, mergeItems, loadItem,
     bestOffer, diffOf, pctOf, gapPctOf, rowOf, SORTS, rank, searchItems, yen, signedYen, pctText, signedPctText, localDate,
-    toCsv, csvCell, fileName, esc, PRICES, costOf, usd, newId
+    toCsv, csvCell, fileName, esc,
+    MAX_RUNS, runOf, loadRun, localTime, runsText, runsMarkdown, runsJson, rankText, rankMarkdown, rankJson,
+    buildHistory, historyOf, niceTicks, pointText, sparkSvg, chartSvg, PRICES, costOf, usd, newId,
+    MAX_CANDS, CAND_BATCH, IMPORT_MAX, janOk, candJan, parseJanList, loadCand, mergeCands, candQuery
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.CL_PRE = api;

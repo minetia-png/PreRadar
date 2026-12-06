@@ -72,7 +72,7 @@
   let items = [];
   let busy = false;
   let last = null;         // この前に調べた結果: { ids, note, sources }
-  const ui = { tab: "find", count: C.DEFAULT_COUNT, board: "over", q: "", open: null };
+  const ui = { tab: "find", count: C.DEFAULT_COUNT, board: "over", sort: "pct", q: "", open: null };
 
   // ---- AI に送る（ウェブ検索つき）。返すのは { text, sources } ----
   async function callAi(o) {
@@ -155,7 +155,7 @@
       '<ul class="found">' + got.map((it) => {
         const r = C.rowOf(it), b = C.bestOffer(it);
         return '<li><button type="button" data-item="' + esc(it.id) + '"><b>' + esc(it.name) + "</b><small>" +
-          (r ? "定価 " + esc(C.yen(r.listPrice)) + " → 買取 " + esc(C.yen(r.price)) + "（" + esc(r.shop) + '）　<span class="' + pctClass(r) + '">' + esc(C.signedYen(r.diff)) + "・" + esc(C.pctText(r.pct)) + "</span>"
+          (r ? "定価 " + esc(C.yen(r.listPrice)) + " → 買取 " + esc(C.yen(r.price)) + "（" + esc(r.shop) + '）　<span class="' + pctClass(r) + '">' + esc(C.signedYen(r.diff)) + "・" + esc(C.signedPctText(r.gap)) + "</span>"
             : "買取 " + esc(C.yen(b ? b.price : null)) + "（" + esc(b ? b.shop : "") + "）　定価が分かりませんでした（品を開いて入れると表に出ます）") + "</small></button></li>";
       }).join("") + "</ul>" +
       (last.note ? '<p class="note">🤖 ' + esc(last.note) + "</p>" : "") + sourcesHtml(last.sources);
@@ -202,17 +202,19 @@
     $("listBox").hidden = !!ui.open;
     $("detail").hidden = !ui.open;
     if (ui.open) { renderDetail(); return; }
-    const rk = C.rank(C.searchItems(items, ui.q));
+    const rk = C.rank(C.searchItems(items, ui.q), 0, ui.sort);
     $("boardChips").innerHTML = chipsHtml(BOARDS.map(([id, label]) => [id, label + "（" + (id === "over" ? rk.overAll : rk.nearAll) + "）"]), ui.board, "data-board");
+    $("sortChips").innerHTML = "<small>並べ順</small>" + chipsHtml(C.SORTS, ui.sort, "data-sort");
     const list = ui.board === "over" ? rk.over : rk.near;
     const total = ui.board === "over" ? rk.overAll : rk.nearAll;
-    $("rankSum").textContent = (ui.board === "over" ? "買取価格が定価より高い品を、パーセント（買取価格 ÷ 定価）の大きい順に。" : "買取価格が定価以下の品を、定価に近い順に。") +
+    const by = ui.sort === "diff" ? "差額（円）" : "差（%。差額 ÷ 定価）";
+    $("rankSum").textContent = (ui.board === "over" ? "買取価格が定価より高い品を、" + by + "の大きい順に。" : "買取価格が定価以下の品を、" + by + "で定価に近い順に。") +
       (total > list.length ? "上位 " + list.length + " 品（全部で " + total + " 品）。" : "") +
       (rk.lacking ? "　定価が分からず並べていない品が " + rk.lacking + " 品あります（下）。" : "");
     $("rankBody").innerHTML = list.length ? list.map((r, i) =>
       "<tr><td class=\"num\">" + (i + 1) + '</td><td><button type="button" class="link" data-item="' + esc(r.id) + '">' + esc(r.name) + "</button></td>" +
       '<td class="num">' + esc(C.yen(r.listPrice)) + '</td><td class="num">' + esc(C.yen(r.price)) + '</td><td class="num ' + pctClass(r) + '">' + esc(C.signedYen(r.diff)) +
-      '</td><td class="num ' + pctClass(r) + '"><b>' + esc(C.pctText(r.pct)) + "</b></td><td>" + esc(r.shop) + (r.shops > 1 ? "<small>ほか " + (r.shops - 1) + " 店</small>" : "") + "</td></tr>").join("")
+      '</td><td class="num ' + pctClass(r) + '"><b>' + esc(C.signedPctText(r.gap)) + "</b><small>" + esc(C.pctText(r.pct)) + "</small></td><td>" + esc(r.shop) + (r.shops > 1 ? "<small>ほか " + (r.shops - 1) + " 店</small>" : "") + "</td></tr>").join("")
       : '<tr><td colspan="7" class="note">' + (items.length ? "この表に入る品がありません" : "まだ品がありません。📡 しらべる で調べると、ここに並びます") + "</td></tr>";
     const lack = C.searchItems(items, ui.q).filter((it) => !C.rowOf(it));
     $("listMsg").innerHTML = lack.length ? "定価が分からない品: " + lack.slice(0, 30).map((it) => '<button type="button" class="link" data-item="' + esc(it.id) + '">' + esc(it.name) + "</button>").join("、") : "";
@@ -224,6 +226,12 @@
     ui.board = b.dataset.board;
     renderRank();
   });
+  $("sortChips").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-sort]");
+    if (!b) return;
+    ui.sort = b.dataset.sort;
+    renderRank();
+  });
   $("search").addEventListener("input", () => { ui.q = $("search").value; renderRank(); });
   $("listBox").addEventListener("click", (e) => {
     const b = e.target.closest("[data-item]");
@@ -232,7 +240,7 @@
     renderRank();
     $("main").scrollTop = 0;
   });
-  $("outCsv").addEventListener("click", () => saveFile(C.toCsv(C.rank(C.searchItems(items, ui.q))), C.fileName("preradar_" + C.localDate(Date.now()), "csv"), "text/csv", $("listMsg")));
+  $("outCsv").addEventListener("click", () => saveFile(C.toCsv(C.rank(C.searchItems(items, ui.q), 0, ui.sort)), C.fileName("preradar_" + C.localDate(Date.now()), "csv"), "text/csv", $("listMsg")));
 
   // ---- 1 つの品 ----
   const openItem = () => items.find((it) => it.id === ui.open) || null;
@@ -245,13 +253,13 @@
     h.push('<div class="resHead"><h2>' + esc(it.name) + "</h2><p>" + [it.maker, it.jan ? "JAN " + it.jan : ""].filter(Boolean).map(esc).join("　") + "</p></div>");
     h.push('<div class="cards"><div class="card"><small>定価' + (it.listEdited ? "（自分で直した）" : "") + "</small><b>" + (it.listPrice ? esc(C.yen(it.listPrice)) : "不明") + "</b>" + (it.listNote ? "<small>" + esc(it.listNote) + "</small>" : "") + linkHtml(it.listUrl, "↗ 見たページ") + "</div>" +
       '<div class="card"><small>いちばん高い買取</small><b>' + (r ? esc(C.yen(r.price)) : esc(C.yen((C.bestOffer(it) || {}).price))) + "</b><small>" + esc((C.bestOffer(it) || {}).shop || "") + "</small></div>" +
-      (r ? '<div class="card ' + pctClass(r) + '"><small>差額・パーセント</small><b>' + esc(C.signedYen(r.diff)) + "</b><small>" + esc(C.pctText(r.pct)) + "</small></div>" : "") + "</div>");
+      (r ? '<div class="card ' + pctClass(r) + '"><small>差額・差（%）</small><b>' + esc(C.signedYen(r.diff)) + "</b><small>" + esc(C.signedPctText(r.gap)) + "（買取 ÷ 定価 " + esc(C.pctText(r.pct)) + "）</small></div>" : "") + "</div>");
     const offers = it.offers.slice().sort((a, b) => b.price - a.price);
-    h.push("<h3>🏪 買取屋ごとの買取価格（" + offers.length + '）</h3><div class="tableWrap"><table class="rank"><thead><tr><th>買取屋</th><th class="num">買取価格</th><th class="num">差額</th><th class="num">%</th></tr></thead><tbody>' +
+    h.push("<h3>🏪 買取屋ごとの買取価格（" + offers.length + '）</h3><div class="tableWrap"><table class="rank"><thead><tr><th>買取屋</th><th class="num">買取価格</th><th class="num">差額</th><th class="num">差（%）</th></tr></thead><tbody>' +
       offers.map((o) => {
-        const d = it.listPrice ? C.diffOf(o.price, it.listPrice) : null, p = it.listPrice ? C.pctOf(o.price, it.listPrice) : null;
+        const d = it.listPrice ? C.diffOf(o.price, it.listPrice) : null, p = it.listPrice ? C.gapPctOf(o.price, it.listPrice) : null;
         const cls = d === null ? "" : d > 0 ? " up" : " down";
-        return "<tr><td>" + esc(o.shop) + linkHtml(o.url, "↗") + (o.cond ? "<small>" + esc(o.cond) + "</small>" : "") + '</td><td class="num">' + esc(C.yen(o.price)) + '</td><td class="num' + cls + '">' + esc(C.signedYen(d)) + '</td><td class="num' + cls + '">' + esc(C.pctText(p)) + "</td></tr>";
+        return "<tr><td>" + esc(o.shop) + linkHtml(o.url, "↗") + (o.cond ? "<small>" + esc(o.cond) + "</small>" : "") + '</td><td class="num">' + esc(C.yen(o.price)) + '</td><td class="num' + cls + '">' + esc(C.signedYen(d)) + '</td><td class="num' + cls + '">' + esc(C.signedPctText(p)) + "</td></tr>";
       }).join("") + "</tbody></table></div>");
     if (it.note) h.push('<p class="note">🤖 ' + esc(it.note) + "</p>");
     const links = C.checkLinks(it.jan);

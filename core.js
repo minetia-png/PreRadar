@@ -8,7 +8,7 @@
   "use strict";
 
   // アプリのバージョン。sw.js の VERSION と同じ文字にする（テストで確かめる）。中身を変えたら両方を上げる。
-  const APP_VERSION = "crypto_lab_preradar-v5";
+  const APP_VERSION = "crypto_lab_preradar-v6";
   function parseSwVersion(text) {
     const m = /const VERSION = "([^"]+)"/.exec(String(text || ""));
     return m ? m[1] : null;
@@ -234,20 +234,26 @@
   function diffOf(p, list) { return Math.round((p - list) * 100) / 100; }
   /** パーセント（買取価格 ÷ 定価 × 100。小数 1 桁）。 */
   function pctOf(p, list) { return Math.round((p / list) * 1000) / 10; }
+  /** 差（%）＝ 差額 ÷ 定価 × 100（小数 1 桁）。定価より 2 割高ければ +20、1 割安ければ −10（Issue #108）。 */
+  function gapPctOf(p, list) { return Math.round(((p - list) / list) * 1000) / 10; }
   /** 表の 1 行。定価か買取価格が無い品は null。 */
   function rowOf(it) {
     const b = bestOffer(it);
     if (!b || !it.listPrice) return null;
     return { id: it.id, name: it.name, jan: it.jan, listPrice: it.listPrice, price: b.price, shop: b.shop, url: b.url, listUrl: it.listUrl,
-      diff: diffOf(b.price, it.listPrice), pct: pctOf(b.price, it.listPrice), at: it.at || 0, shops: it.offers.length };
+      diff: diffOf(b.price, it.listPrice), pct: pctOf(b.price, it.listPrice), gap: gapPctOf(b.price, it.listPrice), at: it.at || 0, shops: it.offers.length };
   }
-  /** 「定価超え」（差額が 0 より大きい）と「定価に近い」（差額が 0 以下）を、パーセントの大きい順に n 件ずつ。lacking は定価が無くて並べられない品の数。 */
-  function rank(items, n) {
+  /** 並べ順（#108）: pct ＝ 差（%）の大きい順（既定）、diff ＝ 差額（円）の大きい順。 */
+  const SORTS = [["pct", "％の差"], ["diff", "金額の差"]];
+  /** 「定価超え」（差額が 0 より大きい）と「定価に近い」（差額が 0 以下）を、並べ順（既定は差〔%〕の大きい順）に n 件ずつ。lacking は定価が無くて並べられない品の数。 */
+  function rank(items, n, sort) {
     n = n || TOP_N;
     const rows = [];
     let lacking = 0;
     for (const it of items || []) { const r = rowOf(it); if (r) rows.push(r); else lacking++; }
-    const by = (a, b) => b.pct - a.pct || b.diff - a.diff || a.name.localeCompare(b.name, "ja");
+    const by = sort === "diff"
+      ? (a, b) => b.diff - a.diff || b.pct - a.pct || a.name.localeCompare(b.name, "ja")
+      : (a, b) => b.pct - a.pct || b.diff - a.diff || a.name.localeCompare(b.name, "ja");
     const over = rows.filter((r) => r.diff > 0).sort(by), near = rows.filter((r) => r.diff <= 0).sort(by);
     return { over: over.slice(0, n), near: near.slice(0, n), overAll: over.length, nearAll: near.length, lacking };
   }
@@ -264,6 +270,8 @@
   function yen(x) { return x === null || x === undefined || !isFinite(x) ? "" : Math.round(x).toLocaleString("ja-JP") + " 円"; }
   function signedYen(x) { return x === null || x === undefined || !isFinite(x) ? "" : (x > 0 ? "+" : x < 0 ? "−" : "±") + Math.abs(Math.round(x)).toLocaleString("ja-JP") + " 円"; }
   function pctText(x) { return x === null || x === undefined || !isFinite(x) ? "" : x.toFixed(1) + "%"; }
+  /** 符号つきの差（%）。+20.0% ・ −5.0% ・ ±0.0%（#108）。 */
+  function signedPctText(x) { return x === null || x === undefined || !isFinite(x) ? "" : (x > 0 ? "+" : x < 0 ? "−" : "±") + Math.abs(x).toFixed(1) + "%"; }
   function localDate(ms) {
     const d = new Date(ms);
     return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
@@ -277,12 +285,12 @@
     if (typeof x === "string" && /^[=+\-@\t\r]/.test(s)) s = "'" + s;
     return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   }
-  const CSV_HEAD = ["表", "順位", "品名", "JAN", "定価", "買取価格", "差額", "パーセント", "買取屋", "買取価格のページ", "定価のページ", "調べた日"];
+  const CSV_HEAD = ["表", "順位", "品名", "JAN", "定価", "買取価格", "差額", "パーセント", "差（%）", "買取屋", "買取価格のページ", "定価のページ", "調べた日"];
   /** 2 つの表を 1 つの CSV に（Excel で文字化けしないよう、頭に BOM）。 */
   function toCsv(rk) {
     const rows = [CSV_HEAD];
     for (const [label, list] of [["定価超え", rk.over], ["定価に近い", rk.near]]) {
-      list.forEach((r, i) => rows.push([label, i + 1, r.name, r.jan, r.listPrice, r.price, r.diff, r.pct, r.shop, r.url, r.listUrl, r.at ? localDate(r.at) : ""]));
+      list.forEach((r, i) => rows.push([label, i + 1, r.name, r.jan, r.listPrice, r.price, r.diff, r.pct, r.gap, r.shop, r.url, r.listUrl, r.at ? localDate(r.at) : ""]));
     }
     return "﻿" + rows.map((r) => r.map(csvCell).join(",")).join("\r\n") + "\r\n";
   }
@@ -314,7 +322,7 @@
     SEARCH_MAX_USES, SEARCH_USD, BLOCKED_DOMAINS, searchTool, CHECK_LINKS, checkLinks,
     validModel, validKey, buildRequest, readReply, readSources, readJsonBlock, safeUrl, amount, price, janOf,
     SYSTEM, researchText, normItem, parseReply, itemKey, mergeItems, loadItem,
-    bestOffer, diffOf, pctOf, rowOf, rank, searchItems, yen, signedYen, pctText, localDate,
+    bestOffer, diffOf, pctOf, gapPctOf, rowOf, SORTS, rank, searchItems, yen, signedYen, pctText, signedPctText, localDate,
     toCsv, csvCell, fileName, esc, PRICES, costOf, usd, newId
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;

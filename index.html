@@ -49,10 +49,11 @@
         <div class="row">
           <input type="search" id="search" placeholder="🔎 品名・JAN・店" aria-label="キーワードでしぼる">
         </div>
+        <div class="chips" id="sortChips" aria-label="並べ順"></div>
         <p id="rankSum" class="note"></p>
         <div class="tableWrap">
           <table class="rank" id="rankTable">
-            <thead><tr><th class="num">#</th><th>品名</th><th class="num">定価</th><th class="num">買取価格</th><th class="num">差額</th><th class="num">%</th><th>買取屋</th></tr></thead>
+            <thead><tr><th class="num">#</th><th>品名</th><th class="num">定価</th><th class="num">買取価格</th><th class="num">差額</th><th class="num" title="差額 ÷ 定価">差（%）</th><th>買取屋</th></tr></thead>
             <tbody id="rankBody"></tbody>
           </table>
         </div>

@@ -1,0 +1,463 @@
+// プレ値レーダー（Issue #80）の画面。決まりは core.js（window.CL_PRE）。
+// 設定（API キーを含む）と調べた品は、この端末のブラウザの IndexedDB（crypto_lab_preradar）にだけ置く。
+// AI へはこのブラウザから Anthropic の API へ直接送る（「📡 調べる」「調べ直す」を押したときだけ）。ウェブ検索は Anthropic のサーバーの側で行う。
+// IndexedDB・最新か確かめる・iPhone のアイコンはモジカメを、止まった返事の続け方はたびすけを元にした（2026-12-05）。
+"use strict";
+(function () {
+  const C = window.CL_PRE;
+  const $ = (id) => document.getElementById(id);
+  const esc = C.esc;
+
+  // ---- IndexedDB（kv・items）。開けないときは開いている間だけ覚える ----
+  const DB_NAME = "crypto_lab_preradar";
+  const STORES = ["kv", "items"];
+  const mem = Object.fromEntries(STORES.map((s) => [s, new Map()]));
+  let dbp = null, memOnly = false;
+  function db() {
+    if (!dbp) {
+      dbp = new Promise((resolve, reject) => {
+        if (!window.indexedDB) { reject(new Error("IndexedDB がありません")); return; }
+        const req = indexedDB.open(DB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const d = req.result;
+          if (!d.objectStoreNames.contains("kv")) d.createObjectStore("kv");
+          for (const s of STORES.slice(1)) if (!d.objectStoreNames.contains(s)) d.createObjectStore(s, { keyPath: "id" });
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+        req.onblocked = () => reject(new Error("IndexedDB が開けません（ほかのタブが使っています）"));
+        // iPhone の Safari で open の返事が来ないことがある。4 秒で見切る
+        setTimeout(() => reject(new Error("IndexedDB の返事がありません")), 4000);
+      }).catch((e) => { memOnly = true; throw e; });
+    }
+    return dbp;
+  }
+  async function tx(store, mode, fn) {
+    let d;
+    try { d = await db(); } catch (e) { return undefined; }
+    return new Promise((resolve, reject) => {
+      const t = d.transaction(store, mode);
+      const r = fn(t.objectStore(store));
+      t.oncomplete = () => resolve(r && "result" in r ? r.result : undefined);
+      // 1 つの書き込みが失敗したときは t.error がまだ null のことがある。null で断ると、知らせが「null」になる（#82）
+      t.onerror = (ev) => reject(t.error || (ev && ev.target && ev.target.error) || new Error("この端末に書き込めませんでした（IndexedDB）"));
+      t.onabort = () => reject(t.error || new Error("この端末への書き込みが取り消されました（IndexedDB）"));
+    });
+  }
+  const keyOf = (store, v, k) => (store === "kv" ? k : v.id);
+  async function put(store, v, k) {
+    mem[store].set(keyOf(store, v, k), v);
+    await tx(store, "readwrite", (s) => (store === "kv" ? s.put(v, k) : s.put(v)));
+  }
+  async function get(store, k) {
+    const v = await tx(store, "readonly", (s) => s.get(k));
+    return memOnly ? mem[store].get(k) : v;
+  }
+  async function del(store, k) {
+    mem[store].delete(k);
+    await tx(store, "readwrite", (s) => s.delete(k));
+  }
+  async function all(store) {
+    const v = await tx(store, "readonly", (s) => s.getAll());
+    return memOnly ? [...mem[store].values()] : v || [];
+  }
+  async function clearStore(store) {
+    mem[store].clear();
+    await tx(store, "readwrite", (s) => s.clear());
+  }
+
+  // ---- 状態 ----
+  let settings = { apiKey: "", model: C.DEFAULT_MODEL };
+  let spend = { usd: 0, calls: 0 };
+  let items = [];
+  let busy = false;
+  let last = null;         // この前に調べた結果: { ids, note, sources }
+  const ui = { tab: "find", count: C.DEFAULT_COUNT, board: "over", q: "", open: null };
+
+  // ---- AI に送る（ウェブ検索つき）。返すのは { text, sources } ----
+  async function callAi(o) {
+    let messages = o.messages.slice();
+    let text = "", sources = [], done = [];   // done: 止まるまでに返ってきた中身（続きを頼むときに、そのまま付けて返す）
+    // 検索が長いと、サーバーが途中で止めて（pause_turn）続きを待つ。止まった返事をそのまま付けて 3 回まで続きを頼む
+    for (let round = 0; round < 4; round++) {
+      const r = C.buildRequest(settings, Object.assign({}, o, { messages }));
+      let res;
+      try {
+        res = await fetch(r.url, { method: "POST", headers: r.headers, body: JSON.stringify(r.body), credentials: "omit", referrerPolicy: "no-referrer", cache: "no-store" });
+      } catch (e) {
+        throw new Error("AI に届きませんでした。ネットにつながっていないか、このページを配ったサイトの決まり（CSP）が Anthropic への通信を許していません: " + e.message);
+      }
+      const v = await res.json().catch(() => ({}));
+      if (res.ok && v.usage) {
+        spend = { usd: spend.usd + C.costOf(r.body.model, v.usage), calls: spend.calls + 1 };
+        await put("kv", spend, "spend").catch(() => {});   // 使った額を残せなくても、届いた返事は捨てない（#82）
+      }
+      if (!res.ok) throw new Error("AI の返事がエラーでした（" + res.status + "）: " + ((v.error && v.error.message) || "（説明なし）") + "（ウェブ検索に対応していないモデルか、組織の設定で検索が止められていると送れません）");
+      const rep = C.readReply(v);
+      text += rep.text;
+      for (const s of rep.sources) if (!sources.some((x) => x.url === s.url) && sources.length < 12) sources.push(s);
+      if (rep.cut) throw new Error("AI の返事が長すぎて途中で切れました。品の数を減らして、もう一度調べてください");
+      if (!rep.paused) break;
+      if (round === 3) throw new Error("AI が調べものの途中で止まりました。もう一度調べてください");
+      done = done.concat(Array.isArray(v.content) ? v.content : []);
+      messages = o.messages.concat([{ role: "assistant", content: done }]);
+    }
+    if (!text.trim()) throw new Error("AI の返事に文がありませんでした");
+    return { text, sources };
+  }
+  /** 調べて、この端末の品に混ぜる。返すのは { ids, note, sources }。 */
+  async function research(query, count) {
+    if (!settings.apiKey) throw new Error("🔑 先に ⚙️ 設定で API キーを入れてください");
+    const known = count === 1 ? [] : items.slice().sort((a, b) => (b.at || 0) - (a.at || 0)).map((it) => it.name);
+    const rep = await callAi({ system: C.SYSTEM, maxTokens: C.MAX_TOKENS, tools: [C.searchTool()], messages: [{ role: "user", content: C.researchText(query, count, known) }] });
+    const got = C.parseReply(rep.text);
+    const before = new Map(items.map((it) => [it.id, it]));
+    items = C.mergeItems(items, got.items, { at: Date.now(), model: settings.model });
+    const keys = new Set(got.items.map(C.itemKey));
+    const ids = [];
+    for (const it of items) if (keys.has(C.itemKey(it))) { ids.push(it.id); await put("items", it); }
+    for (const id of before.keys()) if (!items.some((it) => it.id === id)) await del("items", id);   // 上限で落ちた古い品
+    return { ids, note: got.note, sources: rep.sources };
+  }
+
+  // ---- タブ ----
+  function show(tab) {
+    ui.tab = tab;
+    for (const b of document.querySelectorAll(".tabs button")) b.classList.toggle("on", b.dataset.tab === tab);
+    $("findView").hidden = tab !== "find";
+    $("rankView").hidden = tab !== "rank";
+    $("settingsView").hidden = tab !== "settings";
+    if (tab === "find") renderFind();
+    if (tab === "rank") renderRank();
+    if (tab === "settings") renderSettings();
+    $("main").scrollTop = 0;
+  }
+  for (const b of document.querySelectorAll(".tabs button")) b.addEventListener("click", () => show(b.dataset.tab));
+
+  function chipsHtml(list, on, attr) {
+    return list.map((c) => '<button type="button" class="chip' + (String(c[0]) === String(on) ? " on" : "") + '" ' + attr + '="' + esc(c[0]) + '" aria-pressed="' + (String(c[0]) === String(on)) + '">' + esc(c[1]) + "</button>").join("");
+  }
+  const pctClass = (r) => (r.diff > 0 ? "up" : "down");
+  function sourcesHtml(sources) {
+    if (!sources || !sources.length) return "";
+    return '<details class="sources"><summary>🔎 調べたページ（' + sources.length + "）</summary><ul>" +
+      sources.map((s) => '<li><a href="' + esc(s.url) + '" target="_blank" rel="noopener noreferrer">' + esc(s.title) + "</a></li>").join("") + "</ul></details>";
+  }
+
+  // ---- しらべる ----
+  function renderFind() {
+    $("countChips").innerHTML = chipsHtml(C.COUNTS.map((n) => [n, n + " 品"]), ui.count, "data-count");
+    $("goBtn").disabled = busy;
+    $("keyHint").hidden = !!settings.apiKey;
+    if (!last) { $("findResult").innerHTML = ""; return; }
+    const got = last.ids.map((id) => items.find((it) => it.id === id)).filter(Boolean);
+    $("findResult").innerHTML = "<h2>📋 今回 調べた品（" + got.length + "）</h2>" +
+      '<ul class="found">' + got.map((it) => {
+        const r = C.rowOf(it), b = C.bestOffer(it);
+        return '<li><button type="button" data-item="' + esc(it.id) + '"><b>' + esc(it.name) + "</b><small>" +
+          (r ? "定価 " + esc(C.yen(r.listPrice)) + " → 買取 " + esc(C.yen(r.price)) + "（" + esc(r.shop) + '）　<span class="' + pctClass(r) + '">' + esc(C.signedYen(r.diff)) + "・" + esc(C.pctText(r.pct)) + "</span>"
+            : "買取 " + esc(C.yen(b ? b.price : null)) + "（" + esc(b ? b.shop : "") + "）　定価が分かりませんでした（品を開いて入れると表に出ます）") + "</small></button></li>";
+      }).join("") + "</ul>" +
+      (last.note ? '<p class="note">🤖 ' + esc(last.note) + "</p>" : "") + sourcesHtml(last.sources);
+  }
+  $("countChips").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-count]");
+    if (!b) return;
+    ui.count = +b.dataset.count;
+    renderFind();
+  });
+  $("findResult").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-item]");
+    if (!b) return;
+    ui.open = b.dataset.item;
+    show("rank");
+  });
+  $("goBtn").addEventListener("click", async () => {
+    if (busy) return;
+    $("findErr").textContent = "";
+    const q = $("query").value.trim();
+    if (!q) { $("findErr").textContent = "調べたいもの（品名・JAN・ジャンルなど）を書いてください"; return; }
+    if (!settings.apiKey) { $("findErr").textContent = "🔑 先に ⚙️ 設定で API キーを入れてください"; return; }
+    busy = true;
+    $("goBtn").disabled = true;
+    const t0 = Date.now();
+    const tick = setInterval(() => { $("findMsg").textContent = "📡 ウェブで調べています… " + Math.round((Date.now() - t0) / 1000) + " 秒（1〜3 分かかることがあります。画面を閉じないでください）"; }, 500);
+    try {
+      last = await research(q, ui.count);
+      $("findMsg").textContent = "✅ " + last.ids.length + " 品を調べて、ランキングに足しました";
+    } catch (e) {
+      $("findMsg").textContent = "";
+      $("findErr").textContent = "調べられませんでした: " + ((e && e.message) || e);
+    } finally {
+      clearInterval(tick);
+      busy = false;
+      $("redo").disabled = false;   // 待つ間に品の詳細を開いていたら、押せなくした「調べ直す」を戻す（#82）
+      if (ui.tab === "find") renderFind();
+    }
+  });
+
+  // ---- ランキング ----
+  const BOARDS = [["over", "🔥 定価超え"], ["near", "🎯 定価に近い"]];
+  function renderRank() {
+    $("listBox").hidden = !!ui.open;
+    $("detail").hidden = !ui.open;
+    if (ui.open) { renderDetail(); return; }
+    const rk = C.rank(C.searchItems(items, ui.q));
+    $("boardChips").innerHTML = chipsHtml(BOARDS.map(([id, label]) => [id, label + "（" + (id === "over" ? rk.overAll : rk.nearAll) + "）"]), ui.board, "data-board");
+    const list = ui.board === "over" ? rk.over : rk.near;
+    const total = ui.board === "over" ? rk.overAll : rk.nearAll;
+    $("rankSum").textContent = (ui.board === "over" ? "買取価格が定価より高い品を、パーセント（買取価格 ÷ 定価）の大きい順に。" : "買取価格が定価以下の品を、定価に近い順に。") +
+      (total > list.length ? "上位 " + list.length + " 品（全部で " + total + " 品）。" : "") +
+      (rk.lacking ? "　定価が分からず並べていない品が " + rk.lacking + " 品あります（下）。" : "");
+    $("rankBody").innerHTML = list.length ? list.map((r, i) =>
+      "<tr><td class=\"num\">" + (i + 1) + '</td><td><button type="button" class="link" data-item="' + esc(r.id) + '">' + esc(r.name) + "</button></td>" +
+      '<td class="num">' + esc(C.yen(r.listPrice)) + '</td><td class="num">' + esc(C.yen(r.price)) + '</td><td class="num ' + pctClass(r) + '">' + esc(C.signedYen(r.diff)) +
+      '</td><td class="num ' + pctClass(r) + '"><b>' + esc(C.pctText(r.pct)) + "</b></td><td>" + esc(r.shop) + (r.shops > 1 ? "<small>ほか " + (r.shops - 1) + " 店</small>" : "") + "</td></tr>").join("")
+      : '<tr><td colspan="7" class="note">' + (items.length ? "この表に入る品がありません" : "まだ品がありません。📡 しらべる で調べると、ここに並びます") + "</td></tr>";
+    const lack = C.searchItems(items, ui.q).filter((it) => !C.rowOf(it));
+    $("listMsg").innerHTML = lack.length ? "定価が分からない品: " + lack.slice(0, 30).map((it) => '<button type="button" class="link" data-item="' + esc(it.id) + '">' + esc(it.name) + "</button>").join("、") : "";
+    $("outCsv").disabled = !rk.over.length && !rk.near.length;
+  }
+  $("boardChips").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-board]");
+    if (!b) return;
+    ui.board = b.dataset.board;
+    renderRank();
+  });
+  $("search").addEventListener("input", () => { ui.q = $("search").value; renderRank(); });
+  $("listBox").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-item]");
+    if (!b) return;
+    ui.open = b.dataset.item;
+    renderRank();
+    $("main").scrollTop = 0;
+  });
+  $("outCsv").addEventListener("click", () => saveFile(C.toCsv(C.rank(C.searchItems(items, ui.q))), C.fileName("preradar_" + C.localDate(Date.now()), "csv"), "text/csv", $("listMsg")));
+
+  // ---- 1 つの品 ----
+  const openItem = () => items.find((it) => it.id === ui.open) || null;
+  const linkHtml = (url, label) => (url ? ' <a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + esc(label) + "</a>" : "");
+  function renderDetail() {
+    const it = openItem();
+    if (!it) { ui.open = null; renderRank(); return; }
+    const r = C.rowOf(it);
+    const h = [];
+    h.push('<div class="resHead"><h2>' + esc(it.name) + "</h2><p>" + [it.maker, it.jan ? "JAN " + it.jan : ""].filter(Boolean).map(esc).join("　") + "</p></div>");
+    h.push('<div class="cards"><div class="card"><small>定価' + (it.listEdited ? "（自分で直した）" : "") + "</small><b>" + (it.listPrice ? esc(C.yen(it.listPrice)) : "不明") + "</b>" + (it.listNote ? "<small>" + esc(it.listNote) + "</small>" : "") + linkHtml(it.listUrl, "↗ 見たページ") + "</div>" +
+      '<div class="card"><small>いちばん高い買取</small><b>' + (r ? esc(C.yen(r.price)) : esc(C.yen((C.bestOffer(it) || {}).price))) + "</b><small>" + esc((C.bestOffer(it) || {}).shop || "") + "</small></div>" +
+      (r ? '<div class="card ' + pctClass(r) + '"><small>差額・パーセント</small><b>' + esc(C.signedYen(r.diff)) + "</b><small>" + esc(C.pctText(r.pct)) + "</small></div>" : "") + "</div>");
+    const offers = it.offers.slice().sort((a, b) => b.price - a.price);
+    h.push("<h3>🏪 買取屋ごとの買取価格（" + offers.length + '）</h3><div class="tableWrap"><table class="rank"><thead><tr><th>買取屋</th><th class="num">買取価格</th><th class="num">差額</th><th class="num">%</th></tr></thead><tbody>' +
+      offers.map((o) => {
+        const d = it.listPrice ? C.diffOf(o.price, it.listPrice) : null, p = it.listPrice ? C.pctOf(o.price, it.listPrice) : null;
+        const cls = d === null ? "" : d > 0 ? " up" : " down";
+        return "<tr><td>" + esc(o.shop) + linkHtml(o.url, "↗") + (o.cond ? "<small>" + esc(o.cond) + "</small>" : "") + '</td><td class="num">' + esc(C.yen(o.price)) + '</td><td class="num' + cls + '">' + esc(C.signedYen(d)) + '</td><td class="num' + cls + '">' + esc(C.pctText(p)) + "</td></tr>";
+      }).join("") + "</tbody></table></div>");
+    if (it.note) h.push('<p class="note">🤖 ' + esc(it.note) + "</p>");
+    const links = C.checkLinks(it.jan);
+    if (links.length) h.push('<h3>↗ 比較サイトで自分で確かめる</h3><p class="checkLinks">' + links.map((l) => '<a href="' + esc(l.url) + '" target="_blank" rel="noopener noreferrer">' + esc(l.name) + "</a>").join("") + '</p><p class="note">押すと、ブラウザがそのサイトを開きます（この app からは読みに行きません）。</p>');
+    h.push('<p class="note">' + (it.at ? esc(new Date(it.at).toLocaleString("ja-JP")) + " に調べた" : "") + (it.model ? "（🤖 " + esc(it.model) + "）" : "") + "。AI の調べはまちがうこと・古いことがあります。売る前に、店のページで値段と条件を確かめてください。</p>");
+    $("itemBody").innerHTML = h.join("");
+    $("listEdit").value = it.listPrice ? String(it.listPrice) : "";
+    $("redo").disabled = busy;
+  }
+  $("back").addEventListener("click", () => { ui.open = null; $("detailMsg").textContent = ""; renderRank(); });
+  $("delItem").addEventListener("click", async () => {
+    const it = openItem();
+    if (!it || !confirm("この品を消しますか？")) return;
+    items = items.filter((x) => x.id !== it.id);
+    await del("items", it.id);
+    if (last) last.ids = last.ids.filter((id) => id !== it.id);
+    ui.open = null;
+    renderRank();
+  });
+  $("saveList").addEventListener("click", async () => {
+    const it = openItem();
+    if (!it) return;
+    const v = C.price($("listEdit").value);
+    if (v === null) { $("detailMsg").textContent = "定価は、0 より大きい数で入れてください"; return; }
+    it.listPrice = v;
+    it.listEdited = true;
+    await put("items", it);
+    renderDetail();
+    $("detailMsg").textContent = "✏️ 定価を直しました（調べ直しても、この値を残します）";
+  });
+  $("redo").addEventListener("click", async () => {
+    const it = openItem();
+    if (!it || busy) return;
+    if (!confirm("この品を、もう一度 AI に調べてもらいます（そのぶん使った額が増えます）。買取価格は新しい中身に置き換わります。よいですか？")) return;
+    busy = true;
+    $("redo").disabled = true;
+    $("detailMsg").textContent = "📡 調べ直しています…（1〜3 分かかることがあります）";
+    try {
+      const got = await research(it.name + (it.jan ? "（JAN " + it.jan + "）" : ""), 1);
+      if (got.ids.length && !got.ids.includes(it.id)) ui.open = got.ids[0];   // 品名が変わって別の品になったとき
+      renderDetail();
+      $("detailMsg").textContent = "✅ 調べ直しました";
+    } catch (e) {
+      $("detailMsg").textContent = "調べ直せませんでした: " + ((e && e.message) || e);
+    } finally {
+      busy = false;
+      $("redo").disabled = false;
+      $("goBtn").disabled = false;   // 待つ間に「しらべる」へ移っていたら、押せなくしたボタンを戻す（#82）
+    }
+  });
+
+  // ファイルにする。共有できる端末（iPhone など）は共有の画面を出し、できなければダウンロード
+  async function saveFile(text, name, type, msg) {
+    try {
+      const file = new File([text], name, { type });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        try { await navigator.share({ files: [file], title: name }); msg.textContent = "📤 共有の画面を出しました"; return; }
+        catch (e) { if (e && e.name === "AbortError") { msg.textContent = "やめました"; return; } }
+      }
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(file);
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+      msg.textContent = "📥 " + name + " を保存しました";
+    } catch (e) {
+      msg.textContent = "書き出せませんでした: " + ((e && e.message) || e);
+    }
+  }
+
+  // ---- 設定 ----
+  function renderSettings() {
+    $("apiKey").value = settings.apiKey ? "••••••••" + settings.apiKey.slice(-4) : "";
+    const known = C.MODELS.some((m) => m[0] === settings.model);
+    $("model").innerHTML = C.MODELS.map((m) => '<option value="' + m[0] + '">' + esc(m[1]) + "</option>").join("") + '<option value="__other">その他（名前を書く）</option>';
+    $("model").value = known ? settings.model : "__other";
+    $("modelOther").hidden = known;
+    if (!known) $("modelOther").value = settings.model;
+    $("spendNow").textContent = C.usd(spend.usd) + "（" + spend.calls + " 回。返事に付く使ったトークン数と検索の回数から、この端末で数えた概算。本当の請求は Anthropic の Console で）";
+    $("itemsNow").textContent = items.length + " 品（" + C.MAX_ITEMS + " 品まで。超えると古い品から落とします）";
+    $("clearItems").disabled = !items.length;
+    $("verNow").textContent = C.shortVersion(C.APP_VERSION);
+  }
+  async function saveSettings() { await put("kv", settings, "settings"); }
+  $("saveKey").addEventListener("click", async () => {
+    const v = $("apiKey").value.trim();
+    if (v.startsWith("••••")) return;
+    if (!C.validKey(v)) { alert("API キーの形が違います"); return; }
+    settings.apiKey = v;
+    await saveSettings();
+    renderSettings();
+  });
+  $("clearKey").addEventListener("click", async () => {
+    if (!confirm("API キーをこの端末から消しますか？")) return;
+    settings.apiKey = "";
+    await saveSettings();
+    renderSettings();
+  });
+  $("apiKey").addEventListener("focus", () => { if ($("apiKey").value.startsWith("••••")) $("apiKey").value = ""; });
+  $("model").addEventListener("change", async () => {
+    const v = $("model").value;
+    $("modelOther").hidden = v !== "__other";
+    if (v !== "__other") { settings.model = v; await saveSettings(); }
+    else $("modelOther").focus();
+  });
+  $("modelOther").addEventListener("change", async () => {
+    const v = $("modelOther").value.trim();
+    if (!C.validModel(v)) { alert("モデルの名前は、英数字と - . _ だけです"); return; }
+    settings.model = v;
+    await saveSettings();
+  });
+  $("clearItems").addEventListener("click", async () => {
+    if (!confirm("調べた品（" + items.length + " 品）を、この端末から全部消します。API キーは残ります。よいですか？")) return;
+    items = [];
+    last = null;
+    ui.open = null;
+    await clearStore("items");
+    renderSettings();
+  });
+  $("resetAll").addEventListener("click", async () => {
+    if (!confirm("API キーと調べた品を、この端末から全部消します。よいですか？")) return;
+    for (const s of STORES) mem[s].clear();
+    try { (await db()).close(); } catch (e) { /* 開けていなければそのまま */ }
+    await new Promise((resolve) => { const r = indexedDB.deleteDatabase(DB_NAME); r.onsuccess = r.onerror = r.onblocked = () => resolve(); });
+    location.reload();
+  });
+
+  // ---- 最新か確かめる（モジカメ・たびすけと同じ形）----
+  const PAGE_FILES = ["./", "index.html", "core.js", "app.js", "style.css", "manifest.webmanifest", "icon.svg", "icon-maskable.svg"];
+  $("checkVer").addEventListener("click", async () => {
+    const msg = $("verMsg");
+    if (location.protocol === "file:") { msg.textContent = "📁 ファイルから開いているので確かめられません"; return; }
+    $("checkVer").disabled = true;
+    msg.textContent = "🔄 確かめています…";
+    try {
+      const res = await fetch("sw.js?fresh=" + Date.now(), { cache: "no-store", credentials: "omit" });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const latest = C.parseSwVersion(await res.text());
+      if (!latest) throw new Error("バージョンを読めませんでした");
+      if (latest === C.APP_VERSION) { msg.textContent = "✅ 最新です（" + C.shortVersion(latest) + "）"; return; }
+      msg.textContent = "🆕 " + C.shortVersion(latest) + " があります。更新しています…";
+      await Promise.all(PAGE_FILES.map((u) => fetch(u, { cache: "reload", credentials: "omit" }).catch(() => null)));
+      const reg = "serviceWorker" in navigator ? await navigator.serviceWorker.getRegistration().catch(() => null) : null;
+      if (reg) await new Promise((resolve) => { navigator.serviceWorker.addEventListener("controllerchange", resolve, { once: true }); setTimeout(resolve, 5000); reg.update().catch(resolve); });
+      location.reload();
+    } catch (e) {
+      msg.textContent = "⚠️ 確かめられませんでした（" + ((e && e.message) || e) + "）";
+    } finally {
+      $("checkVer").disabled = false;
+    }
+  });
+
+  // ---- iPhone のホーム画面のアイコン（icon.svg を 180px の PNG に描いて差し替える） ----
+  function touchIcon() {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const cv = document.createElement("canvas");
+        cv.width = cv.height = 180;
+        const g = cv.getContext("2d");
+        g.fillStyle = "#e8590c";
+        g.fillRect(0, 0, 180, 180);
+        g.drawImage(img, -12, -12, 204, 204);   // 角の丸い地の外の余白を切って、四角いっぱいにする（角は iPhone が丸める）
+        $("touchIcon").href = cv.toDataURL("image/png");
+      } catch (e) { /* 描けなければ SVG のまま */ }
+    };
+    img.src = "icon.svg";
+  }
+
+  // ---- 新しい版を自分で見つける（#88。ゲーム工房と同じ形）----
+  // iPhone のホーム画面から開いた app は、裏から戻るだけでページを読み直さないので、新しい版を見に行くきっかけが無い。
+  // 開いたとき・表に戻ったときに自分の sw.js を見に行き（同じ住所だけ）、新しい Service Worker に入れ替わったら「更新」のボタンを出す。
+  // 使っている途中で勝手に開き直さないよう、開き直すのはボタンを押したときだけ。
+  function showUpdateBar() {
+    if (document.getElementById("updateBar")) return;
+    const b = document.createElement("button");
+    b.type = "button";
+    b.id = "updateBar";
+    b.className = "updateBar";
+    b.textContent = "🆕 新しい版があります。押すと更新します";
+    b.addEventListener("click", () => location.reload());
+    document.body.appendChild(b);
+  }
+  function watchUpdate() {
+    if (!("serviceWorker" in navigator) || location.protocol === "file:") return;
+    const sw = navigator.serviceWorker;
+    let had = !!sw.controller;   // はじめて入れたときの入れ替わりでは知らせない
+    sw.addEventListener("controllerchange", () => { if (had) showUpdateBar(); had = true; });
+    sw.register("sw.js").then((reg) => {
+      const look = () => { if (document.visibilityState === "visible") reg.update().catch(() => {}); };
+      document.addEventListener("visibilitychange", look);
+      window.addEventListener("pageshow", look);
+    }).catch(() => {});
+  }
+
+  // ---- はじめ ----
+  async function start() {
+    watchUpdate();
+    touchIcon();
+    const s = await get("kv", "settings").catch(() => null);
+    if (s && typeof s === "object") settings = { apiKey: typeof s.apiKey === "string" ? s.apiKey : "", model: C.validModel(s.model) ? s.model : C.DEFAULT_MODEL };
+    const sp = await get("kv", "spend").catch(() => null);
+    if (sp && typeof sp === "object") spend = { usd: +sp.usd || 0, calls: +sp.calls || 0 };
+    items = ((await all("items").catch(() => [])) || []).map(C.loadItem).filter(Boolean);
+    show(items.length ? "rank" : "find");
+  }
+  start().catch((err) => { document.body.textContent = "起動できませんでした: " + err; });
+})();

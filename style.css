@@ -1,0 +1,175 @@
+/* プレ値レーダー（Issue #80）。色: 橙 #e8590c が主役（選んだ物・調べる）、緑 #2b8a3e が定価超え、灰青 #51607a が定価以下、黄 #ffd43b が札、赤 #c92a2a が消す、地は #fff8f1 */
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; margin: 0; }
+body { font-family: system-ui, -apple-system, sans-serif; color: #2b1d12; background: #fff8f1; display: flex; flex-direction: column; padding-top: env(safe-area-inset-top); -webkit-text-size-adjust: 100%; }
+button { font: inherit; padding: 8px 12px; border: 1px solid #f1cfb4; border-radius: 10px; background: #fff; color: inherit; cursor: pointer; min-height: 44px; min-width: 44px; }
+button.primary { background: #e8590c; border-color: #e8590c; color: #fff; font-weight: 700; }
+button.wide { width: 100%; min-height: 52px; font-size: 18px; margin-top: 14px; }
+button:disabled { opacity: .5; cursor: default; }
+button.danger { color: #c92a2a; border-color: #f0b0b0; }
+button.link { border: 0; background: transparent; padding: 4px 0; min-height: 36px; min-width: 0; color: #a83f00; text-align: left; text-decoration: underline; }
+input, textarea, select { font: inherit; font-size: 16px; padding: 8px; border: 1px solid #f1cfb4; border-radius: 10px; width: 100%; background: #fff; color: inherit; min-height: 44px; }
+textarea { resize: vertical; line-height: 1.5; }
+a { color: #a83f00; }
+h1.appName { font-size: 20px; display: flex; align-items: center; gap: 8px; margin: 6px 0 12px; flex-wrap: wrap; }
+h1.appName small { font-size: 13px; font-weight: 400; color: #7a6657; }
+h2 { font-size: 17px; margin: 20px 0 8px; }
+h3 { font-size: 15px; margin: 18px 0 6px; color: #a83f00; }
+.note { color: #7a6657; font-size: 13px; line-height: 1.6; }
+.error { color: #c92a2a; font-size: 14px; margin: 6px 0 0; min-height: 1em; }
+.row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.row input, .row select { flex: 1; min-width: 0; }
+.spacer { flex: 1; }
+.up { color: #2b8a3e; }
+.down { color: #51607a; }
+
+main { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+.view { padding: 10px 12px 24px; max-width: 1000px; margin: 0 auto; }
+#findView, #settingsView { max-width: 640px; }
+
+/* 札 */
+.chips { display: flex; gap: 6px; flex-wrap: wrap; padding: 2px 0 8px; }
+.chip { border-radius: 99px; padding: 6px 14px; min-height: 40px; font-size: 14px; }
+.chip.on { background: #e8590c; border-color: #e8590c; color: #fff; }
+
+/* しらべる: 今回 調べた品 */
+.found { list-style: none; padding: 0; margin: 8px 0; }
+.found button { width: 100%; text-align: left; display: flex; flex-direction: column; gap: 2px; margin-bottom: 8px; padding: 8px 10px; }
+.found small { color: #7a6657; font-size: 13px; }
+.found small .up, .found small .down { font-weight: 700; }
+.sources summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; color: #a83f00; font-size: 14px; }
+.sources ul { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.8; overflow-wrap: anywhere; }
+
+/* ランキングの表（小さい画面では横に動かす） */
+.tableWrap { overflow-x: auto; -webkit-overflow-scrolling: touch; background: #fff; border: 1px solid #f1cfb4; border-radius: 12px; }
+table.rank { width: 100%; border-collapse: collapse; font-size: 14px; min-width: 560px; }
+.rank th, .rank td { padding: 6px 8px; border-bottom: 1px solid #f6e3d3; text-align: left; vertical-align: middle; }
+.rank thead th { background: #fdebdc; font-size: 12px; color: #7a6657; white-space: nowrap; }
+.rank td small { display: block; color: #7a6657; font-size: 12px; }
+.rank tbody tr:last-child td { border-bottom: 0; }
+.num { text-align: right !important; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.exportAll { margin-top: 12px; }
+
+/* 1 つの品 */
+.detailTop { margin-bottom: 8px; }
+.resHead h2 { margin: 6px 0 4px; font-size: 20px; }
+.resHead p { margin: 0; color: #7a6657; font-size: 14px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 12px 0; }
+.card { background: #fff; border: 1px solid #f1cfb4; border-radius: 12px; padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; }
+.card small { color: #7a6657; font-size: 12px; }
+.card b { font-size: 20px; font-variant-numeric: tabular-nums; }
+.card.up { border-color: #8ce99a; background: #ebfbee; }
+.card.down { border-color: #c5cede; background: #f1f4f9; }
+.card a { font-size: 13px; }
+.checkLinks { display: flex; gap: 8px; flex-wrap: wrap; margin: 6px 0; }
+.checkLinks a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 14px; border: 1px solid #f1cfb4; border-radius: 99px; background: #fff; text-decoration: none; }
+
+/* 下のタブ */
+.tabs { display: flex; background: #e8590c; flex: none; padding-bottom: env(safe-area-inset-bottom); }
+.tabs button { flex: 1; border: 0; border-radius: 0; background: transparent; color: #ffe8d6; display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 6px 2px 5px; min-height: 52px; }
+.tabs button.on { background: #fff8f1; color: #a83f00; font-weight: 700; }
+.tabs .tabIcon { font-size: 22px; line-height: 1.1; }
+.tabs .tabName { font-size: 11px; }
+
+.verRow { margin-top: 18px; }
+.resetRow { margin-top: 28px; }
+
+@media (prefers-color-scheme: dark) {
+  body { background: #1d140d; color: #f6e9dd; }
+  button, input, textarea, select, .tableWrap, .card, .checkLinks a { background: #2a1d13; border-color: #4d3524; }
+  button.primary, .chip.on { background: #e8590c; border-color: #e8590c; }
+  button.link { background: transparent; color: #ffa94d; }
+  .rank thead th { background: #35251a; }
+  .rank th, .rank td { border-color: #3d2a1d; }
+  .note, h1.appName small, .found small, .rank td small, .rank thead th, .card small, .resHead p { color: #c9b3a2; }
+  h3, a, .sources summary { color: #ffa94d; }
+  .up { color: #69db7c; }
+  .down { color: #a9b6cc; }
+  .card.up { background: #17301c; border-color: #2f6b3a; }
+  .card.down { background: #222a36; border-color: #3b4658; }
+  .tabs button.on { background: #1d140d; color: #ffa94d; }
+}
+
+/* ───── 見た目の仕上げ（Issue #81。機能と並びは変えない）─────
+   上の決まりは残し、どの画面にも同じように当てる決まり（キーの枠・押した手ごたえ・影）と、読みにくかった色の直しを足す。
+   --main 主役の色 / --main-ink 主役の色の字（暗い画面では明るい色）/ --main-ring 入力の欄を選んだときの輪 / --shadow 面の影 */
+:root {
+  --main: #e8590c; --main-ink: #a83f00; --main-ring: rgba(232, 89, 12, .26);
+  --shadow: 0 1px 2px rgba(168, 63, 0, .08), 0 3px 10px rgba(168, 63, 0, .07);
+  accent-color: #e8590c;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --main-ink: #ffa94d; --main-ring: rgba(255, 169, 77, .32); --shadow: 0 1px 2px rgba(0, 0, 0, .35), 0 3px 10px rgba(0, 0, 0, .3); }
+}
+/* キー（Tab）で選んだ所の枠と、入力の欄を選んだときの輪 */
+:where(button, a, summary, [tabindex]):focus-visible { outline: 2px solid var(--main-ink); outline-offset: 2px; }
+.tabs button:focus-visible { outline-color: #fff; outline-offset: -3px; }
+:where(input, textarea, select):focus { outline: 2px solid transparent; border-color: var(--main); box-shadow: 0 0 0 3px var(--main-ring); }
+/* 押した手ごたえ（少し縮む）と、ポインターを置いたときの枠・表の行の色（PC） */
+button { transition: transform .06s ease-out, background-color .12s, border-color .12s, box-shadow .12s; -webkit-tap-highlight-color: transparent; }
+:where(button):where(:not(:disabled)):active { transform: scale(.97); }
+@media (hover: hover) and (pointer: fine) {
+  :where(button):where(:not(:disabled)):hover { border-color: var(--main); }
+  .tabs button:not(.on):hover { background: rgba(255, 255, 255, .12); }
+  .checkLinks a:hover { border-color: var(--main); }
+  .rank tbody tr:hover td { background: rgba(232, 89, 12, .07); }
+}
+@media (prefers-reduced-motion: reduce) { button { transition: none; } }
+/* 主な操作（調べる・選んだ札）と面（調べた品・表・品のカード）に影 */
+button.primary, .chip.on { box-shadow: 0 2px 6px rgba(232, 89, 12, .3); }
+.found button, .tableWrap, .card { box-shadow: var(--shadow); }
+/* 下のタブ: 字を白に・名前を少し太く（橙の地に薄い橙の小さな字は読みにくかった）。選んだタブは下の角を丸めて、上の中身から下がった札に見せる */
+.tabs { box-shadow: 0 -2px 10px rgba(0, 0, 0, .1); }
+.tabs button { color: #fff; }
+.tabs .tabName { font-weight: 600; }
+.tabs button.on { color: #a83f00; border-radius: 0 0 14px 14px; }
+/* 設定: 見出しごとに細い線で区切る */
+#settingsView h2 { padding-top: 16px; border-top: 1px solid #f6e3d3; }
+#settingsView h2:first-child { padding-top: 0; border-top: 0; margin-top: 8px; }
+@media (prefers-color-scheme: dark) {
+  .tabs button.on { color: #ffa94d; }
+  #settingsView h2 { border-top-color: #3d2a1d; }
+  /* 暗い画面で沈んでいた字と線 */
+  .error, button.danger { color: #ffa8a8; }
+  button.danger { border-color: #7a3a34; }
+}
+
+/* 新しい版の知らせ（#88）: 新しい Service Worker に入れ替わったら上に出す。押すと開き直す */
+.updateBar { position: fixed; top: calc(8px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 60; width: auto; max-width: calc(100% - 24px); margin: 0; padding: 10px 16px; border: 0; border-radius: 999px; background: #e8590c; color: #fff; font: inherit; font-weight: 700; box-shadow: 0 4px 14px rgba(0, 0, 0, .35); }
+
+/* ───── PC とスマホのレイアウト（Issue #89）─────
+   スマホ（縦）: 上の決まりのまま（1 列・タブは下）。HTML は同じで、幅で切り替える。
+   PC（幅 900px 以上）と横向きのスマホ（高さ 520px 以下）: タブを左の縦の帯にして、中身の縦を広く使う。
+   PC（幅 900px 以上）: さらに、しらべるを 2 列（左＝調べる欄。動かしても残る、右＝今回 調べた品と説明）にし、
+   ランキングの表は横に動かさずに入る幅にして行を広げる。1 つの品のカードは上の決まりのまま（幅に合わせて並ぶ）。設定は読みやすい幅（640px）のまま真ん中に置く。
+   境目の幅と並べ方は、たびすけ（#84）・モジカメ（#85）と同じ。 */
+@media (min-width: 900px), (orientation: landscape) and (max-height: 520px) {
+  body { display: grid; grid-template-columns: 84px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+  .tabs { grid-column: 1; grid-row: 1; flex-direction: column; overflow-y: auto; box-shadow: 2px 0 10px rgba(0, 0, 0, .1);
+          padding: 8px 0 env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  .tabs button { flex: none; min-height: 68px; padding: 8px 2px; }
+  .tabs button.on { border-radius: 14px 0 0 14px; }
+  .tabs .tabName { font-size: 12px; }
+  main { grid-column: 2; grid-row: 1; min-height: 0; padding-right: env(safe-area-inset-right); }
+}
+@media (orientation: landscape) and (max-height: 520px) {
+  .tabs { padding-top: 0; }
+  .tabs button { min-height: 52px; padding: 4px 2px; }
+  .tabs .tabName { font-size: 10px; }
+}
+@media (min-width: 900px) {
+  .view { padding: 16px 32px 32px; }
+  /* しらべる: 左＝調べる欄（右を送っても残る）、右＝今回 調べた品と説明 */
+  #findView { max-width: 1100px; }
+  .findCols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); column-gap: 36px; align-items: start; }
+  .findForm { position: sticky; top: 8px; }
+  .findForm > h2:first-child, .findOut h2:first-child { margin-top: 8px; }
+  .findOut > #findResult:empty + .note { margin-top: 8px; }
+  /* ランキング: 探す欄は横いっぱいに伸ばさない。表は行を広げる */
+  #listBox > .row:not(.exportAll) { max-width: 560px; }
+  table.rank { font-size: 15px; }
+  .rank th, .rank td { padding: 9px 12px; }
+  /* 1 つの品: 定価を直す欄は横いっぱいに伸ばさない */
+  #detail > .row:not(.detailTop) { max-width: 560px; }
+}

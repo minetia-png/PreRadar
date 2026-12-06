@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<!-- 通信先は Anthropic の API と、このページを配った同じ住所だけ（同じ住所は「最新か確かめる」で自分の sw.js を読むため）。ウェブ検索は Anthropic のサーバーの側で行う。 -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://api.anthropic.com; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#e8590c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="プレ値レーダー">
+<meta name="referrer" content="no-referrer">
+<title>プレ値レーダー</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<!-- iPhone のホーム画面のアイコンは PNG しか使わないので、app.js が icon.svg から PNG を描いて、ここを差し替える -->
+<link rel="apple-touch-icon" id="touchIcon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main id="main">
+    <!-- しらべる: 調べたいものを書く → AI がウェブで定価と買取価格を調べる → この端末の品に足す -->
+    <section id="findView" class="view" data-screen="pre.find">
+      <h1 class="appName"><img src="icon.svg" alt="" width="28" height="28"> プレ値レーダー <small>定価より高く買い取られる品を探す</small></h1>
+      <!-- PC（幅 900px 以上）では 2 列にする: 左の箱＝調べる欄、右の箱＝今回 調べた品と説明（#89。スマホでは箱は見た目に出ず、前と同じ 1 列） -->
+      <div class="findCols">
+        <div class="findForm">
+          <h2>何を調べる？</h2>
+          <textarea id="query" rows="3" maxlength="500" placeholder="例: 新しいゲーム機の本体／品名や JAN を並べる" aria-label="調べたいもの（品名・JAN・ジャンルなど）"></textarea>
+          <h2>品の数（1 回で）</h2>
+          <div class="chips" id="countChips" role="radiogroup" aria-label="1 回で調べる品の数"></div>
+          <button type="button" id="goBtn" class="primary wide">📡 調べる</button>
+          <p id="findMsg" class="note" role="status"></p>
+          <p id="findErr" class="error" role="alert"></p>
+          <p class="note" id="keyHint" hidden>🔑 先に ⚙️ 設定で Claude の API キーを入れてください。</p>
+        </div>
+        <div class="findOut">
+          <div id="findResult"></div>
+          <p class="note">AI がウェブを検索して、メーカーの公式の定価と、買取店が自分のサイトに載せている買取価格を調べます（1 回で検索は 10 回まで。検索 1 回 $0.01 と、読んだページの分の費用がかかります）。調べた品は 🏆 ランキングに足され、くり返し調べると表が育ちます。AI の調べはまちがうこと・古いことがあります。売る前に、店のページで値段と条件を確かめてください。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ランキング: 定価超え・定価に近いの上位 50 と、1 つの品 -->
+    <section id="rankView" class="view" data-screen="pre.rank" hidden>
+      <div id="listBox">
+        <div class="chips" id="boardChips" role="tablist" aria-label="表を選ぶ"></div>
+        <div class="row">
+          <input type="search" id="search" placeholder="🔎 品名・JAN・店" aria-label="キーワードでしぼる">
+        </div>
+        <p id="rankSum" class="note"></p>
+        <div class="tableWrap">
+          <table class="rank" id="rankTable">
+            <thead><tr><th class="num">#</th><th>品名</th><th class="num">定価</th><th class="num">買取価格</th><th class="num">差額</th><th class="num">%</th><th>買取屋</th></tr></thead>
+            <tbody id="rankBody"></tbody>
+          </table>
+        </div>
+        <div class="row exportAll">
+          <button type="button" id="outCsv">📤 2 つの表を CSV</button>
+        </div>
+        <p id="listMsg" class="note" role="status"></p>
+      </div>
+
+      <div id="detail" hidden>
+        <div class="row detailTop">
+          <button type="button" id="back">◀ 表</button>
+          <span class="spacer"></span>
+          <button type="button" id="delItem" class="danger" aria-label="この品を消す">🗑️</button>
+        </div>
+        <div id="itemBody"></div>
+        <h3>✏️ 定価を直す</h3>
+        <div class="row">
+          <input type="text" id="listEdit" inputmode="numeric" placeholder="定価（円）" aria-label="定価（円）">
+          <button type="button" id="saveList">直す</button>
+        </div>
+        <h3>🔁 調べ直す</h3>
+        <button type="button" id="redo">この品だけ、もう一度調べる</button>
+        <p id="detailMsg" class="note" role="status"></p>
+      </div>
+    </section>
+
+    <!-- 設定 -->
+    <section id="settingsView" class="view" data-screen="pre.settings" hidden>
+      <h2>🔑 API キー</h2>
+      <div class="row">
+        <input type="password" id="apiKey" autocomplete="off" placeholder="sk-ant-…" aria-label="Claude の API キー">
+        <button type="button" id="saveKey">保存</button>
+        <button type="button" id="clearKey" class="danger">消す</button>
+      </div>
+      <p class="note">キーはこの端末のブラウザの中にだけ置きます。送り先は Anthropic の API だけです。</p>
+      <h2>🤖 モデル</h2>
+      <select id="model" aria-label="モデル"></select>
+      <input type="text" id="modelOther" placeholder="モデルの名前（英数字と - . _）" aria-label="その他のモデルの名前" hidden>
+      <h2>💰 使った額（概算）</h2>
+      <p id="spendNow" class="note"></p>
+      <h2>📦 この端末の品</h2>
+      <p id="itemsNow" class="note"></p>
+      <button type="button" id="clearItems" class="danger">調べた品を全部消す</button>
+      <div class="row verRow">
+        <span>🏷️ <b id="verNow"></b></span>
+        <button type="button" id="checkVer">🔄 最新か確かめる</button>
+      </div>
+      <p id="verMsg" class="note"></p>
+      <p class="note">AI に送るのは、「📡 調べる」を押したときの調べたいもの・品の数・もう調べてある品名（重ねないため）だけです。検索の語は Anthropic を通して検索の会社へ渡ります。調べた品はこの端末の中にだけ置きます。買取価格の比較サイト（買取X・買取サーチ・買取ナビ）は、規約で機械的な取得を禁じているので AI の検索から外しています。品を開いたときのリンクから、自分で開いて確かめてください。</p>
+      <button type="button" id="resetAll" class="danger resetRow">全部消して初期化する</button>
+    </section>
+  </main>
+
+  <nav class="tabs" data-screen="pre.tabs">
+    <button type="button" data-tab="find" class="on" aria-label="しらべる"><span class="tabIcon" aria-hidden="true">📡</span><span class="tabName">しらべる</span></button>
+    <button type="button" data-tab="rank" aria-label="ランキング"><span class="tabIcon" aria-hidden="true">🏆</span><span class="tabName">ランキング</span></button>
+    <button type="button" data-tab="settings" aria-label="設定"><span class="tabIcon" aria-hidden="true">⚙️</span><span class="tabName">設定</span></button>
+  </nav>
+
+  <script src="core.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+{
+  "name": "プレ値レーダー（定価より高く買い取られる品を探す）",
+  "short_name": "プレ値レーダー",
+  "description": "Claude にウェブで調べてもらい、メーカーの定価と買取店の買取価格を比べて、定価超えの品と定価に近い品の上位 50 を並べる app。調べた品はこの端末にだけ置く",
+  "lang": "ja",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#fff8f1",
+  "theme_color": "#e8590c",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "icon-maskable.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
+  ]
+}

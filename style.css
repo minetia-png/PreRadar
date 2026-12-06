@@ -77,6 +77,10 @@ table.rank { width: 100%; border-collapse: collapse; font-size: 14px; min-width:
 .shopPicks label { display: flex; align-items: center; gap: 8px; min-height: 40px; }
 .shopPicks input { width: 20px; height: 20px; min-height: 0; padding: 0; margin: 0; flex: none; accent-color: #e8590c; }
 .rank tr.offShop td { opacity: .45; }
+/* 販売価格（#119）の列: 店と、買取との差（色つき） */
+.rank td.sale small { white-space: normal; }
+.rank td small.up { color: #2b8a3e; font-weight: 700; }
+.rank td small.down { color: #51607a; font-weight: 700; }
 .rank td.agg { text-align: center; }
 .rank td.agg a { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; text-decoration: none; font-size: 18px; }
 .num { text-align: right !important; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -115,8 +119,8 @@ table.rank { width: 100%; border-collapse: collapse; font-size: 14px; min-width:
   .rank th, .rank td { border-color: #3d2a1d; }
   .note, h1.appName small, .found small, .rank td small, .rank thead th, .card small, .resHead p { color: #c9b3a2; }
   h3, a, .sources summary { color: #ffa94d; }
-  .up { color: #69db7c; }
-  .down { color: #a9b6cc; }
+  .up, .rank td small.up { color: #69db7c; }
+  .down, .rank td small.down { color: #a9b6cc; }
   .card.up { background: #17301c; border-color: #2f6b3a; }
   .card.down { background: #222a36; border-color: #3b4658; }
   .tabs button.on { background: #1d140d; color: #ffa94d; }

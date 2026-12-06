@@ -170,7 +170,7 @@
         const fit = C.withShops(it, settings.shops), r = C.rowOf(fit), b = C.bestOffer(fit);
         if (!b) return '<li><button type="button" data-item="' + esc(it.id) + '"><b>' + esc(it.name) + "</b><small>選んだ買取屋の買取価格はありませんでした（⚙️ 設定の「使う買取屋」で外した店だけ）</small></button></li>";
         return '<li><button type="button" data-item="' + esc(it.id) + '"><b>' + esc(it.name) + "</b><small>" +
-          (r ? "定価 " + esc(C.yen(r.listPrice)) + " → 買取 " + esc(C.yen(r.price)) + "（" + esc(r.shop) + '）　<span class="' + pctClass(r) + '">' + esc(C.signedYen(r.diff)) + "・" + esc(C.signedPctText(r.gap)) + "</span>"
+          (r ? "定価 " + esc(C.yen(r.listPrice)) + " → 買取 " + esc(C.yen(r.price)) + "（" + esc(r.shop) + '）　<span class="' + pctClass(r) + '">' + esc(C.signedYen(r.diff)) + "・" + esc(C.signedPctText(r.gap)) + "</span>" + (r.sale ? "　🛒 新品 " + esc(C.yen(r.sale)) + "（" + esc(r.saleShop) + "）" : "")
             : "買取 " + esc(C.yen(b ? b.price : null)) + "（" + esc(b ? b.shop : "") + "）　定価が分かりませんでした（品を開いて入れると表に出ます）") + "</small></button></li>";
       }).join("") + "</ul>" +
       (last.note ? '<p class="note">🤖 ' + esc(last.note) + "</p>" : "") + sourcesHtml(last.sources);
@@ -325,6 +325,13 @@
     return l ? '<td class="agg"><a href="' + esc(l.url) + '" target="_blank" rel="noopener noreferrer" title="' + esc(l.name) + ' で開く">↗</a></td>'
       : '<td class="agg note" title="JAN が分からないのでリンクできません">—</td>';
   }
+  // 販売価格（#119）の列: いちばん安い新品の値段と店、その下に買取との差（いちばん高い買取 − いちばん安い販売）。無い品は「—」
+  function saleCell(r) {
+    if (!r.sale) return '<td class="num note" title="信用できる店の新品の販売価格が見つかっていません">—</td>';
+    const cls = r.saleDiff > 0 ? " up" : " down";
+    return '<td class="num sale">' + (r.saleUrl ? '<a href="' + esc(r.saleUrl) + '" target="_blank" rel="noopener noreferrer">' + esc(C.yen(r.sale)) + "</a>" : esc(C.yen(r.sale))) +
+      "<small>" + esc(r.saleShop) + (r.sales > 1 ? " ほか " + (r.sales - 1) + " 店" : "") + '</small><small class="' + cls.trim() + '" title="いちばん高い買取 − いちばん安い販売">買取との差 ' + esc(C.signedYen(r.saleDiff)) + "</small></td>";
+  }
   // キーワードでしぼり、使う買取屋（#110）の買取価格だけを残した品。{ items, hidden }（hidden: 選んだ店の買取価格が無くて外した品の数）
   const shownItems = () => C.pickShops(C.searchItems(items, ui.q), settings.shops);
   const BOARDS = [["over", "🔥 定価超え"], ["near", "🎯 定価に近い"]];
@@ -348,10 +355,10 @@
     const hist = C.buildHistory(runs, settings.shops), byId = new Map(items.map((it) => [it.id, it]));
     $("rankBody").innerHTML = list.length ? list.map((r, i) =>
       "<tr><td class=\"num\">" + (i + 1) + '</td><td><button type="button" class="link" data-item="' + esc(r.id) + '">' + esc(r.name) + "</button></td>" +
-      sparkCell(r, hist, byId.get(r.id)) + '<td class="num">' + esc(C.yen(r.listPrice)) + '</td><td class="num">' + esc(C.yen(r.price)) + '</td><td class="num ' + pctClass(r) + '">' + esc(C.signedYen(r.diff)) +
+      sparkCell(r, hist, byId.get(r.id)) + '<td class="num">' + esc(C.yen(r.listPrice)) + "</td>" + saleCell(r) + '<td class="num">' + esc(C.yen(r.price)) + '</td><td class="num ' + pctClass(r) + '">' + esc(C.signedYen(r.diff)) +
       '</td><td class="num ' + pctClass(r) + '"><b>' + esc(C.signedPctText(r.gap)) + "</b><small>" + esc(C.pctText(r.pct)) + "</small></td><td>" + esc(r.shop) + (r.shops > 1 ? "<small>ほか " + (r.shops - 1) + " 店</small>" : "") + "</td>" +
       aggCell(r.jan) + "</tr>").join("")
-      : '<tr><td colspan="9" class="note">' + (!items.length ? "まだ品がありません。📡 しらべる で調べると、ここに並びます"
+      : '<tr><td colspan="10" class="note">' + (!items.length ? "まだ品がありません。📡 しらべる で調べると、ここに並びます"
         : !settings.shops.length ? "使う買取屋が 1 つも選ばれていません（⚙️ 設定で選んでください）" : "この表に入る品がありません") + "</td></tr>";
     const lack = pk.items.filter((it) => !C.rowOf(it));
     $("listMsg").innerHTML = lack.length ? "定価が分からない品: " + lack.slice(0, 30).map((it) => '<button type="button" class="link" data-item="' + esc(it.id) + '">' + esc(it.name) + "</button>").join("、") : "";
@@ -471,6 +478,26 @@
   // ---- 1 つの品 ----
   const openItem = () => items.find((it) => it.id === ui.open) || null;
   const linkHtml = (url, label) => (url ? ' <a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + esc(label) + "</a>" : "");
+  // 販売価格（#119）: いちばん安い新品の値段のカードと、店ごとの表（安い順）。買取との差は、いちばん高い買取（使う買取屋で）− その店の販売価格
+  function saleCardHtml(it, best) {
+    const s = C.bestSale(it);
+    if (!s) return '<div class="card"><small>いちばん安い販売（新品）</small><b>なし</b><small>信用できる店の新品の値段は見つかっていません</small></div>';
+    const d = best.price ? C.diffOf(best.price, s.price) : null;
+    return '<div class="card' + (d === null ? "" : d > 0 ? " up" : " down") + '"><small>いちばん安い販売（新品）</small><b>' + esc(C.yen(s.price)) + "</b><small>" + esc(C.saleLabel(s)) + "</small>" +
+      (d === null ? "" : "<small>買取との差 " + esc(C.signedYen(d)) + "</small>") + linkHtml(s.url, "↗ 見たページ") + "</div>";
+  }
+  function salesTableHtml(it, best) {
+    const sales = (it.sales || []).slice().sort((a, b) => a.price - b.price);
+    const head = "<h3>🛒 新品の販売価格（" + sales.length + "）</h3>";
+    const foot = '<p class="note">家電量販店の通販・メーカーの公式ストアと、Amazon・楽天市場・Yahoo!ショッピングのうち販売元が Amazon 本体・メーカーの公式・家電量販店の出店の、新品の値段だけを出します（ほかの出品者・中古・開封品・並行輸入・価格の比較サイト・フリマは外します）。</p>';
+    if (!sales.length) return head + '<p class="note">まだありません。「🔁 この品だけ、もう一度調べる」で調べ直すと、販売価格も調べます。</p>' + foot;
+    return head + '<div class="tableWrap"><table class="rank"><thead><tr><th>店（販売元）</th><th class="num">販売価格</th><th class="num" title="いちばん高い買取 − この店の販売価格">買取との差</th></tr></thead><tbody>' +
+      sales.map((s) => {
+        const d = best.price ? C.diffOf(best.price, s.price) : null, cls = d === null ? "" : d > 0 ? " up" : " down";
+        return "<tr><td>" + esc(C.saleLabel(s)) + (s.official ? "<small>メーカーの公式ストア</small>" : "") + linkHtml(s.url, "↗") + (s.cond ? "<small>" + esc(s.cond) + "</small>" : "") +
+          '</td><td class="num">' + esc(C.yen(s.price)) + '</td><td class="num' + cls + '">' + esc(C.signedYen(d)) + "</td></tr>";
+      }).join("") + "</tbody></table></div>" + foot;
+  }
   function renderDetail() {
     const it = openItem();
     if (!it) { ui.open = null; renderRank(); return; }
@@ -480,7 +507,8 @@
     h.push('<div class="resHead"><h2>' + esc(it.name) + "</h2><p>" + [it.maker, it.jan ? "JAN " + it.jan : ""].filter(Boolean).map(esc).join("　") + "</p></div>");
     h.push('<div class="cards"><div class="card"><small>定価' + (it.listEdited ? "（自分で直した）" : "") + "</small><b>" + (it.listPrice ? esc(C.yen(it.listPrice)) : "不明") + "</b>" + (it.listNote ? "<small>" + esc(it.listNote) + "</small>" : "") + linkHtml(it.listUrl, "↗ 見たページ") + "</div>" +
       '<div class="card"><small>いちばん高い買取' + (C.allShops(settings.shops) ? "" : "（使う買取屋で）") + "</small><b>" + (best.price ? esc(C.yen(best.price)) : "なし") + "</b><small>" + esc(best.shop || "") + "</small></div>" +
-      (r ? '<div class="card ' + pctClass(r) + '"><small>差額・差（%）</small><b>' + esc(C.signedYen(r.diff)) + "</b><small>" + esc(C.signedPctText(r.gap)) + "（買取 ÷ 定価 " + esc(C.pctText(r.pct)) + "）</small></div>" : "") + "</div>");
+      (r ? '<div class="card ' + pctClass(r) + '"><small>差額・差（%）</small><b>' + esc(C.signedYen(r.diff)) + "</b><small>" + esc(C.signedPctText(r.gap)) + "（買取 ÷ 定価 " + esc(C.pctText(r.pct)) + "）</small></div>" : "") +
+      saleCardHtml(it, best) + "</div>");
     const offers = it.offers.slice().sort((a, b) => b.price - a.price);
     h.push("<h3>🏪 買取屋ごとの買取価格（" + offers.length + '）</h3><div class="tableWrap"><table class="rank"><thead><tr><th>買取屋</th><th class="num">買取価格</th><th class="num">差額</th><th class="num">差（%）</th></tr></thead><tbody>' +
       offers.map((o) => {
@@ -489,6 +517,7 @@
         const off = !settings.shops.includes(C.shopIdOf(o));   // 使う買取屋で外した店（#110）は薄く
         return "<tr" + (off ? ' class="offShop" title="⚙️ 設定の「使う買取屋」で外した店"' : "") + "><td>" + esc(o.shop) + (off ? "<small>（外した店）</small>" : "") + linkHtml(o.url, "↗") + (o.cond ? "<small>" + esc(o.cond) + "</small>" : "") + '</td><td class="num">' + esc(C.yen(o.price)) + '</td><td class="num' + cls + '">' + esc(C.signedYen(d)) + '</td><td class="num' + cls + '">' + esc(C.signedPctText(p)) + "</td></tr>";
       }).join("") + "</tbody></table></div>");
+    h.push(salesTableHtml(it, best));
     if (it.note) h.push('<p class="note">🤖 ' + esc(it.note) + "</p>");
     const links = C.checkLinks(it.jan);
     if (links.length) h.push('<h3>↗ 比較サイトで自分で確かめる</h3><p class="checkLinks">' + links.map((l) => '<a href="' + esc(l.url) + '" target="_blank" rel="noopener noreferrer">' + esc(l.name) + "</a>").join("") + '</p><p class="note">押すと、ブラウザがそのサイトを開きます（この app からは読みに行きません）。</p>');

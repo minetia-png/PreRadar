@@ -51,6 +51,12 @@ table.rank { width: 100%; border-collapse: collapse; font-size: 14px; min-width:
 .rank thead th { background: #fdebdc; font-size: 12px; color: #7a6657; white-space: nowrap; }
 .rank td small { display: block; color: #7a6657; font-size: 12px; }
 .rank tbody tr:last-child td { border-bottom: 0; }
+.shopPicks { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 2px 12px; padding: 6px 0; }
+.shopPicks label { display: flex; align-items: center; gap: 8px; min-height: 40px; }
+.shopPicks input { width: 20px; height: 20px; min-height: 0; padding: 0; margin: 0; flex: none; accent-color: #e8590c; }
+.rank tr.offShop td { opacity: .45; }
+.rank td.agg { text-align: center; }
+.rank td.agg a { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; text-decoration: none; font-size: 18px; }
 .num { text-align: right !important; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .exportAll { margin-top: 12px; }
 

@@ -83,6 +83,14 @@ table.rank { width: 100%; border-collapse: collapse; font-size: 14px; min-width:
 .rank td small.down { color: #51607a; font-weight: 700; }
 .rank td.agg { text-align: center; }
 .rank td.agg a { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; text-decoration: none; font-size: 18px; }
+/* 見え方（#120）: 「1 行で」（既定）は 1 品を 1 行に収め、上下に並ぶ品を見比べやすくする。
+   長い品名・店は … で切り（ポインターを置くと全部。押すと品を開いて全部見られる）、店・%・買取との差の小さな行は隠す。「全部出す」で元の表に戻る */
+#sortChips .lookHead { margin-left: 10px; }
+.rank.oneLine td small { display: none; }   /* 推移のサムネイルの回数（.spkBtn small）は !important で残る */
+.rank.oneLine td { white-space: nowrap; }
+.rank.oneLine td[colspan] { white-space: normal; }
+.rank.oneLine .nameCell button { display: block; max-width: 13em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rank.oneLine .shopName { display: block; max-width: 9em; overflow: hidden; text-overflow: ellipsis; }   /* td の max-width は表の自動の幅では効かないので、中の span で切る */
 .num { text-align: right !important; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .exportAll { margin-top: 12px; }
 
@@ -205,6 +213,8 @@ button.primary, .chip.on { box-shadow: 0 2px 6px rgba(232, 89, 12, .3); }
   #listBox > .row:not(.exportAll) { max-width: 560px; }
   table.rank { font-size: 15px; }
   .rank th, .rank td { padding: 9px 12px; }
+  .rank.oneLine .nameCell button { max-width: 22em; }
+  .rank.oneLine .shopName { max-width: 12em; }
   /* 1 つの品: 定価を直す欄は横いっぱいに伸ばさない */
   #detail > .row:not(.detailTop) { max-width: 560px; }
 }

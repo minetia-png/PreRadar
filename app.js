@@ -75,7 +75,8 @@
   let cands = [];          // 候補リスト（#117）: [{ jan, name, qty, on }]。kv の "cands" に置く
   let busy = false;
   let last = null;         // この前に調べた結果: { ids, note, sources }
-  const ui = { tab: "find", count: C.DEFAULT_COUNT, board: "over", sort: "pct", q: "", open: null };
+  // look: ランキングの行の見え方（#120）。"one" = 1 行に収める（既定。長い品名は … で切り、店・%・買取との差の小さな行は隠す）、"all" = 全部出す
+  const ui = { tab: "find", count: C.DEFAULT_COUNT, board: "over", sort: "pct", look: "one", q: "", open: null };
 
   // ---- AI に送る（ウェブ検索つき）。返すのは { text, sources } ----
   async function callAi(o) {
@@ -329,12 +330,14 @@
   function saleCell(r) {
     if (!r.sale) return '<td class="num note" title="信用できる店の新品の販売価格が見つかっていません">—</td>';
     const cls = r.saleDiff > 0 ? " up" : " down";
-    return '<td class="num sale">' + (r.saleUrl ? '<a href="' + esc(r.saleUrl) + '" target="_blank" rel="noopener noreferrer">' + esc(C.yen(r.sale)) + "</a>" : esc(C.yen(r.sale))) +
+    const tip = r.saleShop + (r.sales > 1 ? " ほか " + (r.sales - 1) + " 店" : "") + "／買取との差 " + C.signedYen(r.saleDiff);   // 1 行のときは下の小さな行を隠すので、ポインターを置くと出す
+    return '<td class="num sale" title="' + esc(tip) + '">' + (r.saleUrl ? '<a href="' + esc(r.saleUrl) + '" target="_blank" rel="noopener noreferrer">' + esc(C.yen(r.sale)) + "</a>" : esc(C.yen(r.sale))) +
       "<small>" + esc(r.saleShop) + (r.sales > 1 ? " ほか " + (r.sales - 1) + " 店" : "") + '</small><small class="' + cls.trim() + '" title="いちばん高い買取 − いちばん安い販売">買取との差 ' + esc(C.signedYen(r.saleDiff)) + "</small></td>";
   }
   // キーワードでしぼり、使う買取屋（#110）の買取価格だけを残した品。{ items, hidden }（hidden: 選んだ店の買取価格が無くて外した品の数）
   const shownItems = () => C.pickShops(C.searchItems(items, ui.q), settings.shops);
   const BOARDS = [["over", "🔥 定価超え"], ["near", "🎯 定価に近い"]];
+  const LOOKS = [["one", "1 行で"], ["all", "全部出す"]];   // #120
   function renderRank() {
     $("listBox").hidden = !!ui.open;
     $("detail").hidden = !ui.open;
@@ -342,7 +345,9 @@
     const pk = shownItems();
     const rk = C.rank(pk.items, 0, ui.sort);
     $("boardChips").innerHTML = chipsHtml(BOARDS.map(([id, label]) => [id, label + "（" + (id === "over" ? rk.overAll : rk.nearAll) + "）"]), ui.board, "data-board");
-    $("sortChips").innerHTML = "<small>並べ順</small>" + chipsHtml(C.SORTS, ui.sort, "data-sort");
+    $("sortChips").innerHTML = "<small>並べ順</small>" + chipsHtml(C.SORTS, ui.sort, "data-sort") +
+      '<small class="lookHead">見え方</small>' + chipsHtml(LOOKS, ui.look, "data-look");
+    $("rankTable").classList.toggle("oneLine", ui.look === "one");
     const list = ui.board === "over" ? rk.over : rk.near;
     const total = ui.board === "over" ? rk.overAll : rk.nearAll;
     const by = ui.sort === "diff" ? "差額（円）" : "差（%。差額 ÷ 定価）";
@@ -354,9 +359,9 @@
     $("aggHead").textContent = (C.AGGS.find((a) => a[0] === settings.agg) || C.AGGS[0])[1];
     const hist = C.buildHistory(runs, settings.shops), byId = new Map(items.map((it) => [it.id, it]));
     $("rankBody").innerHTML = list.length ? list.map((r, i) =>
-      "<tr><td class=\"num\">" + (i + 1) + '</td><td><button type="button" class="link" data-item="' + esc(r.id) + '">' + esc(r.name) + "</button></td>" +
+      "<tr><td class=\"num\">" + (i + 1) + '</td><td class="nameCell"><button type="button" class="link" data-item="' + esc(r.id) + '" title="' + esc(r.name) + '">' + esc(r.name) + "</button></td>" +
       sparkCell(r, hist, byId.get(r.id)) + '<td class="num">' + esc(C.yen(r.listPrice)) + "</td>" + saleCell(r) + '<td class="num">' + esc(C.yen(r.price)) + '</td><td class="num ' + pctClass(r) + '">' + esc(C.signedYen(r.diff)) +
-      '</td><td class="num ' + pctClass(r) + '"><b>' + esc(C.signedPctText(r.gap)) + "</b><small>" + esc(C.pctText(r.pct)) + "</small></td><td>" + esc(r.shop) + (r.shops > 1 ? "<small>ほか " + (r.shops - 1) + " 店</small>" : "") + "</td>" +
+      '</td><td class="num ' + pctClass(r) + '" title="定価の ' + esc(C.pctText(r.pct)) + '"><b>' + esc(C.signedPctText(r.gap)) + "</b><small>" + esc(C.pctText(r.pct)) + "</small></td><td class=\"shopCell\" title=\"" + esc(r.shop + (r.shops > 1 ? " ほか " + (r.shops - 1) + " 店" : "")) + "\"><span class=\"shopName\">" + esc(r.shop) + "</span>" + (r.shops > 1 ? "<small>ほか " + (r.shops - 1) + " 店</small>" : "") + "</td>" +
       aggCell(r.jan) + "</tr>").join("")
       : '<tr><td colspan="10" class="note">' + (!items.length ? "まだ品がありません。📡 しらべる で調べると、ここに並びます"
         : !settings.shops.length ? "使う買取屋が 1 つも選ばれていません（⚙️ 設定で選んでください）" : "この表に入る品がありません") + "</td></tr>";
@@ -371,6 +376,8 @@
     renderRank();
   });
   $("sortChips").addEventListener("click", (e) => {
+    const l = e.target.closest("[data-look]");
+    if (l) { ui.look = l.dataset.look; renderRank(); return; }
     const b = e.target.closest("[data-sort]");
     if (!b) return;
     ui.sort = b.dataset.sort;

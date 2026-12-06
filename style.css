@@ -32,6 +32,9 @@ main { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; }
 .chips { display: flex; gap: 6px; flex-wrap: wrap; padding: 2px 0 8px; }
 .chip { border-radius: 99px; padding: 6px 14px; min-height: 40px; font-size: 14px; }
 .chip.on { background: #e8590c; border-color: #e8590c; color: #fff; }
+/* 並べ順（#108）: 札の前に小さな見出し */
+#sortChips { align-items: center; }
+#sortChips small { font-size: 12px; opacity: .75; margin-right: 2px; }
 
 /* しらべる: 今回 調べた品 */
 .found { list-style: none; padding: 0; margin: 8px 0; }

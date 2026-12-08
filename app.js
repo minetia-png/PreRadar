@@ -113,8 +113,10 @@
   async function research(query, count) {
     if (!settings.apiKey) throw new Error("🔑 先に ⚙️ 設定で API キーを入れてください");
     const known = count === 1 ? [] : items.slice().sort((a, b) => (b.at || 0) - (a.at || 0)).map((it) => it.name);
-    const rep = await callAi({ system: C.SYSTEM, maxTokens: C.MAX_TOKENS, tools: [C.searchTool()], messages: [{ role: "user", content: C.researchText(query, count, known, settings.shops) }] });
-    const got = C.parseReply(rep.text);
+    // 調べる日（#119 の返事）。AI にはこの日にページを開いて確かめた値だけを頼み、返事もこの日の値だけを残す
+    const today = C.localDate(Date.now());
+    const rep = await callAi({ system: C.SYSTEM, maxTokens: C.MAX_TOKENS, tools: C.researchTools(), messages: [{ role: "user", content: C.researchText(query, count, known, settings.shops, today) }] });
+    const got = C.parseReply(rep.text, today);
     const before = new Map(items.map((it) => [it.id, it]));
     items = C.mergeItems(items, got.items, { at: Date.now(), model: settings.model });
     const keys = new Set(got.items.map(C.itemKey));
@@ -122,7 +124,7 @@
     for (const it of items) if (keys.has(C.itemKey(it))) { ids.push(it.id); await put("items", it); }
     for (const id of before.keys()) if (!items.some((it) => it.id === id)) await del("items", id);   // 上限で落ちた古い品
     await keepRun(C.runOf(got, { at: Date.now(), query, count, model: settings.model, shops: settings.shops, sources: rep.sources }));
-    return { ids, note: got.note, sources: rep.sources };
+    return { ids, note: got.note, sources: rep.sources, old: got.old || 0 };
   }
   /** 調べた記録（#111）を 1 つ足す。上限を超えたら古い記録から落とす。残せなくても、調べた品は捨てない。 */
   async function keepRun(run) {
@@ -201,7 +203,7 @@
     const tick = setInterval(() => { $("findMsg").textContent = "📡 ウェブで調べています… " + Math.round((Date.now() - t0) / 1000) + " 秒（1〜3 分かかることがあります。画面を閉じないでください）"; }, 500);
     try {
       last = await research(q, ui.count);
-      $("findMsg").textContent = "✅ " + last.ids.length + " 品を調べて、ランキングに足しました";
+      $("findMsg").textContent = "✅ " + last.ids.length + " 品を調べて、ランキングに足しました（今日ページで確かめた値だけ）" + (last.old ? "。前の日の値・日付の分からない値 " + last.old + " 件は外しました" : "");
     } catch (e) {
       $("findMsg").textContent = "";
       $("findErr").textContent = "調べられませんでした: " + ((e && e.message) || e);
@@ -566,7 +568,7 @@
       const got = await research(it.name + (it.jan ? "（JAN " + it.jan + "）" : ""), 1);
       if (got.ids.length && !got.ids.includes(it.id)) ui.open = got.ids[0];   // 品名が変わって別の品になったとき
       renderDetail();
-      $("detailMsg").textContent = "✅ 調べ直しました";
+      $("detailMsg").textContent = "✅ 調べ直しました（今日ページで確かめた値だけ）" + (got.old ? "。前の日の値・日付の分からない値 " + got.old + " 件は外しました" : "");
     } catch (e) {
       $("detailMsg").textContent = "調べ直せませんでした: " + ((e && e.message) || e);
     } finally {

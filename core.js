@@ -8,7 +8,7 @@
   "use strict";
 
   // アプリのバージョン。sw.js の VERSION と同じ文字にする（テストで確かめる）。中身を変えたら両方を上げる。
-  const APP_VERSION = "crypto_lab_preradar-v15";
+  const APP_VERSION = "crypto_lab_preradar-v16";
   function parseSwVersion(text) {
     const m = /const VERSION = "([^"]+)"/.exec(String(text || ""));
     return m ? m[1] : null;
@@ -92,7 +92,7 @@
     return { id: AGG_IDS[i], name: CHECK_LINKS[i][0], url: CHECK_LINKS[i][1].replace("{jan}", jan) };
   }
 
-  // 使う買取屋（Issue #110）。買取X が載せている買取店の一覧（在庫帳のリンク先の買取店と同じ 15 店。2026-12-01 に確かめた）。
+  // 使う買取屋（Issue #110）。はじめの 15 店は、買取X が載せている買取店の一覧（在庫帳のリンク先の買取店と同じ。2026-12-01 に確かめた）。その下に #130 で 8 店を足した。
   // 設定のチェックボックスで選び、ランキング・品を開いたときのカード・CSV は選んだ店の買取価格だけで並べ、AI にも選んだ店を調べるよう頼む。
   // AI の返す店の名前は書き方がまちまちなので、名前の言い換え（alias。NFKC・小文字・空白なしで含むか）と、買取価格のページの住所（host）の両方で店を当てる。
   // 一覧に無い店は「その他の店」（OTHER_SHOP）にまとめて、1 つのチェックボックスで選ぶ。
@@ -111,11 +111,22 @@
     ["rakuen", "買取楽園", ["買取楽園", "携帯楽園", "keitairakuen"], "keitairakuen.com"],
     ["jcka", "ジェーシカモバイル", ["ジェーシカ", "jcka"], "jcka-mobile.co.jp"],
     ["keitaigod", "ケータイゴッド", ["ケータイゴッド", "携帯ゴッド", "keitaigod", "keitai-god"], "keitai-god.com"],
-    ["kstar", "買取スター", ["買取スター", "kaitoristar"], "kaitoristar.com"]
+    ["kstar", "買取スター", ["買取スター", "kaitoristar"], "kaitoristar.com"],
+    // ここから下は Issue #130 で足した店（買取X の一覧には無い。2026-12-08 に、店のサイトが開けて名前が合うことを確かめた）。
+    ["shouten", "買取商店", ["買取商店", "kaitorishouten"], "kaitorishouten-co.jp"],
+    ["ichiban", "モバイル一番", ["モバイル一番", "モバイル1番", "mobile-ichiban", "mobileichiban", "海峡通信"], "mobile-ichiban.com"],
+    ["chome", "買取1丁目", ["買取1丁目", "買取一丁目", "1-chome"], "1-chome.com"],
+    ["homura", "買取ホムラ", ["ホムラ", "homura"], "kaitori-homura.com"],
+    ["kbase", "買取BASE", ["買取base", "買取ベース", "kaitori-base", "kaitoribase"], "kaitori-base.com"],
+    ["sofmap", "ソフマップ（ラクウル）", ["ソフマップ", "sofmap", "ラクウル"], "sofmap.com"],
+    ["dospara", "ドスパラ買取", ["ドスパラ", "dospara"], "dospara.co.jp"],
+    ["fujiya", "フジヤカメラ", ["フジヤカメラ", "fujiya"], "fujiya-camera.co.jp"]
   ].map((x) => ({ id: x[0], name: x[1], alias: x[2], host: x[3] }));
   const OTHER_SHOP = "other";
   const OTHER_NAME = "その他の店（一覧に無い店）";
   const SHOP_IDS = SHOPS.map((s) => s.id).concat([OTHER_SHOP]);
+  // #130 より前（買取X の 15 店とその他）の id。前に置いた選びに「そのとき一覧にあった店」（shopsKnown）が無ければ、これだったとみなす。
+  const SHOP_IDS_V1 = SHOPS.slice(0, 15).map((s) => s.id).concat([OTHER_SHOP]);
   const flat = (s) => String(s || "").normalize("NFKC").toLowerCase().replace(/\s+/g, "");
   /** 買取価格（{shop, url}）がどの店か。一覧の店の id、当たらなければ "other"。住所を先に見て、次に名前。 */
   function shopIdOf(o) {
@@ -131,6 +142,13 @@
   function validShops(v) {
     if (!Array.isArray(v)) return SHOP_IDS.slice();
     return SHOP_IDS.filter((id) => v.includes(id));
+  }
+  /** 端末に置いてあった選びを読む（#130）。known は選びを置いたときに一覧にあった店の id（無ければ #130 より前の一覧）。
+   *  そのあと一覧に足した店は、まだ人が選んでいないので、チェックした形で足す（足した店が勝手に外れて「絞り込み」にならないように）。 */
+  function loadShops(v, known) {
+    if (!Array.isArray(v)) return SHOP_IDS.slice();
+    const old = new Set(Array.isArray(known) ? known : SHOP_IDS_V1);
+    return SHOP_IDS.filter((id) => v.includes(id) || !old.has(id));
   }
   function allShops(sel) { return validShops(sel).length === SHOP_IDS.length; }
   /** 選んだ店の買取価格だけを残した品の写し（元の品は変えない）。sel が全部なら、そのまま返す。 */
@@ -327,6 +345,9 @@
         ? "買取店は、次の店を先に調べる（ほかの店も入れてよい。店の名前はこの書き方で）: " + picked.join("、")
         : "買取店は、次の店だけを調べる（ほかの店は offers に入れない。店の名前はこの書き方で）: " + picked.join("、"));
       else lines.push("買取店は、次の店のほかの店を調べる（これらは offers に入れない）: " + SHOPS.map((s) => s.name).join("、"));
+    } else {
+      // 絞り込んでいないときも、店の名前を例として渡す（#130。AI が見に行く店を増やす。ここに無い店も入れてよい）
+      lines.push("買取店の例（この中で扱っていそうな店をなるべく多く見る。ここに無い店も入れてよい。店の名前はこの書き方で）: " + SHOPS.map((s) => s.name).join("、"));
     }
     lines.push("販売価格: 新品の値段も調べる（量販店の通販・メーカー公式・Amazon・楽天市場・Yahoo!ショッピング。モールは販売元が Amazon 本体・公式・量販店のものだけ）。");
     lines.push("定価と、買取店ごとの買取価格と、店ごとの新品の販売価格を調べて、決まった形の JSON で返してください。");
@@ -873,7 +894,7 @@
     APP_VERSION, parseSwVersion, shortVersion,
     ENDPOINT, MAX_TOKENS, MAX_QUERY, COUNTS, DEFAULT_COUNT, TOP_N, MAX_ITEMS, DEFAULT_MODEL, MODELS,
     SEARCH_MAX_USES, SEARCH_USD, BLOCKED_DOMAINS, searchTool, FETCH_MAX_USES, FETCH_MAX_TOKENS, fetchTool, researchTools, dateOf, isToday, CHECK_LINKS, checkLinks, AGG_IDS, AGG_DEFAULT, AGGS, validAgg, aggLink,
-    SHOPS, OTHER_SHOP, OTHER_NAME, SHOP_IDS, shopIdOf, validShops, allShops, withShops, pickShops,
+    SHOPS, OTHER_SHOP, OTHER_NAME, SHOP_IDS, SHOP_IDS_V1, shopIdOf, validShops, loadShops, allShops, withShops, pickShops,
     RETAILERS, SALE_NG_HOSTS, TRUSTED_SELLERS, saleSiteOf, trustedSeller, saleOf, saleLabel, bestSale,
     validModel, validKey, buildRequest, readReply, readSources, readJsonBlock, safeUrl, amount, price, janOf,
     SYSTEM, researchText, normItem, parseReply, itemKey, mergeItems, loadItem,

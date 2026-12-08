@@ -68,7 +68,8 @@
 
   // ---- 状態 ----
   // agg: ランキングの横のリンク先（#109）。shops: 使う買取屋の id の並び（#110。既定は全部）
-  let settings = { apiKey: "", model: C.DEFAULT_MODEL, agg: C.AGG_DEFAULT, shops: C.SHOP_IDS.slice() };
+  // shopsKnown: 選びを置いたときに一覧にあった店（#130。あとで一覧に足した店を、チェックした形で足すため）
+  let settings = { apiKey: "", model: C.DEFAULT_MODEL, agg: C.AGG_DEFAULT, shops: C.SHOP_IDS.slice(), shopsKnown: C.SHOP_IDS.slice() };
   let spend = { usd: 0, calls: 0 };
   let items = [];
   let runs = [];           // 調べた記録（#111）。新しい順
@@ -637,7 +638,7 @@
     $("verNow").textContent = C.shortVersion(C.APP_VERSION);
   }
   async function saveSettings() { await put("kv", settings, "settings"); }
-  // 使う買取屋（#110）: 買取X に載っている店のチェックボックスと「その他の店」。押すたびに端末の設定に残す
+  // 使う買取屋（#110）: 買取X に載っている店と #130 で足した店のチェックボックスと「その他の店」。押すたびに端末の設定に残す
   function renderShops() {
     const on = new Set(settings.shops);
     $("shopPicks").innerHTML = C.SHOPS.map((s) => [s.id, s.name]).concat([[C.OTHER_SHOP, C.OTHER_NAME]]).map(([id, name]) =>
@@ -791,7 +792,7 @@
     watchUpdate();
     touchIcon();
     const s = await get("kv", "settings").catch(() => null);
-    if (s && typeof s === "object") settings = { apiKey: typeof s.apiKey === "string" ? s.apiKey : "", model: C.validModel(s.model) ? s.model : C.DEFAULT_MODEL, agg: C.validAgg(s.agg), shops: C.validShops(s.shops) };
+    if (s && typeof s === "object") settings = { apiKey: typeof s.apiKey === "string" ? s.apiKey : "", model: C.validModel(s.model) ? s.model : C.DEFAULT_MODEL, agg: C.validAgg(s.agg), shops: C.loadShops(s.shops, s.shopsKnown), shopsKnown: C.SHOP_IDS.slice() };
     const sp = await get("kv", "spend").catch(() => null);
     if (sp && typeof sp === "object") spend = { usd: +sp.usd || 0, calls: +sp.calls || 0 };
     items = ((await all("items").catch(() => [])) || []).map(C.loadItem).filter(Boolean);

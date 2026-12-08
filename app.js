@@ -362,9 +362,9 @@
     const hist = C.buildHistory(runs, settings.shops), byId = new Map(items.map((it) => [it.id, it]));
     $("rankBody").innerHTML = list.length ? list.map((r, i) =>
       "<tr><td class=\"num\">" + (i + 1) + '</td><td class="nameCell"><button type="button" class="link" data-item="' + esc(r.id) + '" title="' + esc(r.name) + '">' + esc(r.name) + "</button></td>" +
-      sparkCell(r, hist, byId.get(r.id)) + '<td class="num">' + esc(C.yen(r.listPrice)) + "</td>" + saleCell(r) + '<td class="num">' + esc(C.yen(r.price)) + '</td><td class="num ' + pctClass(r) + '">' + esc(C.signedYen(r.diff)) +
+      '<td class="num">' + esc(C.yen(r.listPrice)) + "</td>" + saleCell(r) + '<td class="num">' + esc(C.yen(r.price)) + '</td><td class="num ' + pctClass(r) + '">' + esc(C.signedYen(r.diff)) +
       '</td><td class="num ' + pctClass(r) + '" title="定価の ' + esc(C.pctText(r.pct)) + '"><b>' + esc(C.signedPctText(r.gap)) + "</b><small>" + esc(C.pctText(r.pct)) + "</small></td><td class=\"shopCell\" title=\"" + esc(r.shop + (r.shops > 1 ? " ほか " + (r.shops - 1) + " 店" : "")) + "\"><span class=\"shopName\">" + esc(r.shop) + "</span>" + (r.shops > 1 ? "<small>ほか " + (r.shops - 1) + " 店</small>" : "") + "</td>" +
-      aggCell(r.jan) + "</tr>").join("")
+      aggCell(r.jan) + sparkCell(r, hist, byId.get(r.id)) + "</tr>").join("")   // 推移はいちばん右（#120）
       : '<tr><td colspan="10" class="note">' + (!items.length ? "まだ品がありません。📡 しらべる で調べると、ここに並びます"
         : !settings.shops.length ? "使う買取屋が 1 つも選ばれていません（⚙️ 設定で選んでください）" : "この表に入る品がありません") + "</td></tr>";
     const lack = pk.items.filter((it) => !C.rowOf(it));

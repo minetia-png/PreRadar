@@ -85,7 +85,7 @@
         <p id="rankSum" class="note"></p>
         <div class="tableWrap">
           <table class="rank" id="rankTable">
-            <thead><tr><th class="num">#</th><th>品名</th><th class="num">定価</th><th class="num" title="信用できる店の新品のいちばん安い値段。下は買取との差（いちばん高い買取 − この値段）">販売価格</th><th class="num">買取価格</th><th class="num">差額</th><th class="num" title="差額 ÷ 定価">差（%）</th><th>買取屋</th><th id="aggHead" title="⚙️ 設定で選んだ比較サイトを開く（JAN の品だけ）">比較</th><th title="調べた記録から、いちばん高い買取価格の動き。押すと大きく出す">推移</th></tr></thead>
+            <thead><tr><th class="num">#</th><th>品名</th><th class="num">定価</th><th class="num" title="信用できる店の新品のいちばん安い値段。下は買取との差（いちばん高い買取 − この値段）">販売価格</th><th class="num">買取価格</th><th class="num" id="diffHead" title="買取価格 − 定価">差額</th><th class="num" id="gapHead" title="差額 ÷ 定価">差（%）</th><th>買取屋</th><th id="aggHead" title="⚙️ 設定で選んだ比較サイトを開く（JAN の品だけ）">比較</th><th title="調べた記録から、いちばん高い買取価格の動き。押すと大きく出す">推移</th></tr></thead>
             <tbody id="rankBody"></tbody>
           </table>
         </div>
@@ -131,6 +131,9 @@
       <h2>🤖 モデル</h2>
       <select id="model" aria-label="モデル"></select>
       <input type="text" id="modelOther" placeholder="モデルの名前（英数字と - . _）" aria-label="その他のモデルの名前" hidden>
+      <h2>⚖️ ランキングの差の基準</h2>
+      <select id="basePick" aria-label="ランキングの差の基準"></select>
+      <p class="note">ランキングの「差額」「差（%）」と、2 つの表の分け方・並べ順を、何との差で決めるかです。「販売価格との差」は、いちばん高い買取価格 − いちばん安い新品の販売価格で、新品を買って売ったときの差の目安です（販売価格の分からない品は表に入りません）。</p>
       <h2>↗ ランキングの横のリンク先</h2>
       <select id="aggPick" aria-label="ランキングの横のリンク先"></select>
       <p class="note">ランキングの各行の「↗」で開く比較サイトです（JAN の分かる品だけ）。押したときにブラウザが開くだけで、この app からは読みに行きません。</p>

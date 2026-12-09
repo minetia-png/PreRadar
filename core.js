@@ -8,7 +8,7 @@
   "use strict";
 
   // アプリのバージョン。sw.js の VERSION と同じ文字にする（テストで確かめる）。中身を変えたら両方を上げる。
-  const APP_VERSION = "crypto_lab_preradar-v16";
+  const APP_VERSION = "crypto_lab_preradar-v17";
   function parseSwVersion(text) {
     const m = /const VERSION = "([^"]+)"/.exec(String(text || ""));
     return m ? m[1] : null;
@@ -450,29 +450,47 @@
   function pctOf(p, list) { return Math.round((p / list) * 1000) / 10; }
   /** 差（%）＝ 差額 ÷ 定価 × 100（小数 1 桁）。定価より 2 割高ければ +20、1 割安ければ −10（Issue #108）。 */
   function gapPctOf(p, list) { return Math.round(((p - list) / list) * 1000) / 10; }
-  /** 表の 1 行。定価か買取価格が無い品は null。 */
-  function rowOf(it) {
+  /** 差の基準（#140）: list ＝ 定価との差（既定）、sale ＝ 販売価格との差（いちばん安い新品の販売価格）。設定で選び、端末に残す。 */
+  const BASES = [["list", "定価との差"], ["sale", "販売価格との差"]];
+  const BASE_DEFAULT = "list";
+  function validBase(id) { return id === "sale" ? "sale" : BASE_DEFAULT; }
+  /** 基準の値の呼び名（定価・販売価格）。 */
+  function baseWord(base) { return validBase(base) === "sale" ? "販売価格" : "定価"; }
+  /** 2 つの表の名前。[["over", "定価超え"], ["near", "定価に近い"]]（販売価格なら「販売価格超え」「販売価格に近い」）。 */
+  function boardLabels(base) { const w = baseWord(base); return [["over", w + "超え"], ["near", w + "に近い"]]; }
+  /** 表の 1 行。買取価格か、基準の値（定価か、いちばん安い販売価格）が無い品は null。
+   *  diff・pct・gap は基準との差。定価との差は listDiff・listPct・listGap、販売価格との差は saleDiff・salePct・saleGap にいつも入れる（無ければ null）。 */
+  function rowOf(it, base) {
+    base = validBase(base);
     const b = bestOffer(it);
-    if (!b || !it.listPrice) return null;
-    const s = bestSale(it);
-    return { id: it.id, name: it.name, jan: it.jan, listPrice: it.listPrice, price: b.price, shop: b.shop, url: b.url, listUrl: it.listUrl,
-      diff: diffOf(b.price, it.listPrice), pct: pctOf(b.price, it.listPrice), gap: gapPctOf(b.price, it.listPrice), at: it.at || 0, shops: it.offers.length,
-      // 販売価格（#119）: いちばん安い新品の値と店、買取との差（いちばん高い買取 − いちばん安い販売）。無ければ null
-      sale: s ? s.price : null, saleShop: s ? saleLabel(s) : "", saleUrl: s ? s.url : "", saleDiff: s ? diffOf(b.price, s.price) : null, sales: (it.sales || []).length };
+    if (!b) return null;
+    const s = bestSale(it), lp = it.listPrice || null;
+    const ref = base === "sale" ? (s ? s.price : null) : lp;
+    if (!ref) return null;
+    return { id: it.id, name: it.name, jan: it.jan, listPrice: lp, price: b.price, shop: b.shop, url: b.url, listUrl: it.listUrl, base, ref,
+      diff: diffOf(b.price, ref), pct: pctOf(b.price, ref), gap: gapPctOf(b.price, ref), at: it.at || 0, shops: it.offers.length,
+      listDiff: lp ? diffOf(b.price, lp) : null, listPct: lp ? pctOf(b.price, lp) : null, listGap: lp ? gapPctOf(b.price, lp) : null,
+      // 販売価格（#119）: いちばん安い新品の値と店、買取との差（いちばん高い買取 − いちばん安い販売）。無ければ null。差（%）は #140 で足した
+      sale: s ? s.price : null, saleShop: s ? saleLabel(s) : "", saleUrl: s ? s.url : "", saleDiff: s ? diffOf(b.price, s.price) : null,
+      salePct: s ? pctOf(b.price, s.price) : null, saleGap: s ? gapPctOf(b.price, s.price) : null, sales: (it.sales || []).length };
   }
   /** 並べ順（#108）: pct ＝ 差（%）の大きい順（既定）、diff ＝ 差額（円）の大きい順。 */
   const SORTS = [["pct", "％の差"], ["diff", "金額の差"]];
-  /** 「定価超え」（差額が 0 より大きい）と「定価に近い」（差額が 0 以下）を、並べ順（既定は差〔%〕の大きい順）に n 件ずつ。lacking は定価が無くて並べられない品の数。 */
-  function rank(items, n, sort) {
+  /** 「定価超え」（差額が 0 より大きい）と「定価に近い」（差額が 0 以下）を、並べ順（既定は差〔%〕の大きい順）に n 件ずつ。lacking は基準の値が無くて並べられない品の数。
+   *  base（#140）が "sale" なら、定価の代わりにいちばん安い販売価格との差で分けて並べる（「販売価格超え」「販売価格に近い」）。 */
+  function rank(items, n, sort, base) {
     n = n || TOP_N;
+    base = validBase(base);
     const rows = [];
     let lacking = 0;
-    for (const it of items || []) { const r = rowOf(it); if (r) rows.push(r); else lacking++; }
+    for (const it of items || []) { const r = rowOf(it, base); if (r) rows.push(r); else lacking++; }
     const by = sort === "diff"
       ? (a, b) => b.diff - a.diff || b.pct - a.pct || a.name.localeCompare(b.name, "ja")
       : (a, b) => b.pct - a.pct || b.diff - a.diff || a.name.localeCompare(b.name, "ja");
     const over = rows.filter((r) => r.diff > 0).sort(by), near = rows.filter((r) => r.diff <= 0).sort(by);
-    return { over: over.slice(0, n), near: near.slice(0, n), overAll: over.length, nearAll: near.length, lacking };
+    const out = { over: over.slice(0, n), near: near.slice(0, n), overAll: over.length, nearAll: near.length, lacking };
+    if (base !== BASE_DEFAULT) out.base = base;   // 既定（定価）のときは前と同じ形のまま
+    return out;
   }
   /** キーワード（空白で区切ると全部を含むもの）で品を探す。品名・JAN・メーカー・店の名前を見る。 */
   function searchItems(items, q) {
@@ -503,13 +521,14 @@
     return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   }
   // 販売価格の 4 列（#119）は、前の列の並びを変えないよう後ろに足した
-  const CSV_HEAD = ["表", "順位", "品名", "JAN", "定価", "買取価格", "差額", "パーセント", "差（%）", "買取屋", "買取価格のページ", "定価のページ", "調べた日", "販売価格（新品・最安）", "販売店", "販売価格のページ", "買取 − 販売"];
-  /** 2 つの表を 1 つの CSV に（Excel で文字化けしないよう、頭に BOM）。 */
+  // 「買取 − 販売（%）」（#140）も後ろに足した。差額・パーセント・差（%）の 3 列は、差の基準によらず定価との差のまま
+  const CSV_HEAD = ["表", "順位", "品名", "JAN", "定価", "買取価格", "差額", "パーセント", "差（%）", "買取屋", "買取価格のページ", "定価のページ", "調べた日", "販売価格（新品・最安）", "販売店", "販売価格のページ", "買取 − 販売", "買取 − 販売（%）"];
+  /** 2 つの表を 1 つの CSV に（Excel で文字化けしないよう、頭に BOM）。表の名前は差の基準（#140）で変わる。 */
   function toCsv(rk) {
     const rows = [CSV_HEAD];
-    for (const [label, list] of [["定価超え", rk.over], ["定価に近い", rk.near]]) {
-      list.forEach((r, i) => rows.push([label, i + 1, r.name, r.jan, r.listPrice, r.price, r.diff, r.pct, r.gap, r.shop, r.url, r.listUrl, r.at ? localDate(r.at) : "",
-        r.sale, r.saleShop, r.saleUrl, r.saleDiff]));
+    for (const [k, label] of boardLabels(rk.base)) {
+      rk[k].forEach((r, i) => rows.push([label, i + 1, r.name, r.jan, r.listPrice, r.price, r.listDiff, r.listPct, r.listGap, r.shop, r.url, r.listUrl, r.at ? localDate(r.at) : "",
+        r.sale, r.saleShop, r.saleUrl, r.saleDiff, r.saleGap]));
     }
     return "﻿" + rows.map((r) => r.map(csvCell).join(",")).join("\r\n") + "\r\n";
   }
@@ -620,39 +639,42 @@
   }
 
   // ---- ランキングの書き出し（#111）: 今の表（絞り込み・並べ順のまま）を、メールの文・Markdown・JSON に ----
-  const BOARD_LABELS = [["over", "定価超え"], ["near", "定価に近い"]];
+  // 表の名前は差の基準（#140）で変わる（boardLabels）。行の「定価 → 買取」の差はいつも定価との差、「新品の販売」の行は販売価格との差
   /** opt: { now, sort, shops, q } */
   function rankText(rk, opt) {
-    const o = obj(opt), out = ["プレ値レーダー ランキング（" + localTime(o.now || Date.now()) + " 時点）", rankMeta(o)];
-    for (const [k, label] of BOARD_LABELS) {
+    const o = obj(opt), out = ["プレ値レーダー ランキング（" + localTime(o.now || Date.now()) + " 時点）", rankMeta(o, rk.base)];
+    for (const [k, label] of boardLabels(rk.base)) {
       out.push("", "■ " + label + "（" + rk[k].length + "）");
-      rk[k].forEach((r, i) => out.push((i + 1) + ". " + r.name + (r.jan ? "（JAN " + r.jan + "）" : "") + "\n   定価 " + yen(r.listPrice) + " → 買取 " + yen(r.price) + "（" + r.shop + "）　" + signedYen(r.diff) + "・" + signedPctText(r.gap) + (r.at ? "　調べた日 " + localDate(r.at) : "") +
-        (r.sale ? "\n   新品の販売 " + yen(r.sale) + "（" + r.saleShop + "）　買取との差 " + signedYen(r.saleDiff) : "")));
+      rk[k].forEach((r, i) => out.push((i + 1) + ". " + r.name + (r.jan ? "（JAN " + r.jan + "）" : "") + "\n   定価 " + (r.listPrice ? yen(r.listPrice) : "不明") + " → 買取 " + yen(r.price) + "（" + r.shop + "）" +
+        (r.listPrice ? "　" + signedYen(r.listDiff) + "・" + signedPctText(r.listGap) : "") + (r.at ? "　調べた日 " + localDate(r.at) : "") +
+        (r.sale ? "\n   新品の販売 " + yen(r.sale) + "（" + r.saleShop + "）　買取との差 " + signedYen(r.saleDiff) + "・" + signedPctText(r.saleGap) : "")));
       if (!rk[k].length) out.push("（なし）");
     }
     out.push("", "（プレ値レーダーで AI が調べた値です。まちがい・古い値があり得ます。売る前に店のページで確かめてください）");
     return out.join("\n");
   }
-  function rankMeta(o) {
-    return "並べ順: " + ((SORTS.find((s) => s[0] === o.sort) || SORTS[0])[1]) + "　使う買取屋: " + shopNames(o.shops === undefined || allShops(o.shops) ? null : validShops(o.shops)) + (o.q ? "　しぼり: " + o.q : "");
+  function rankMeta(o, base) {
+    return "並べ順: " + ((SORTS.find((s) => s[0] === o.sort) || SORTS[0])[1]) + (validBase(base) === BASE_DEFAULT ? "" : "　差の基準: 販売価格（新品・最安）") +
+      "　使う買取屋: " + shopNames(o.shops === undefined || allShops(o.shops) ? null : validShops(o.shops)) + (o.q ? "　しぼり: " + o.q : "");
   }
   function rankMarkdown(rk, opt) {
-    const o = obj(opt), out = ["# プレ値レーダー ランキング（" + localTime(o.now || Date.now()) + " 時点）", "", mdCell(rankMeta(o)), ""];
-    for (const [k, label] of BOARD_LABELS) {
-      out.push("## " + label + "（" + rk[k].length + "）", "", "| # | 品名 | JAN | 定価 | 買取価格 | 買取屋 | 差額 | 差（%） | 調べた日 | 販売価格（新品・最安） | 販売店 | 買取 − 販売 |", "|---:|---|---|---:|---:|---|---:|---:|---|---:|---|---:|");
-      rk[k].forEach((r, i) => out.push("| " + [i + 1, mdCell(r.name), r.jan, yen(r.listPrice), yen(r.price), r.url ? "[" + mdCell(r.shop).replace(/[[\]]/g, "") + "](" + r.url + ")" : mdCell(r.shop), signedYen(r.diff), signedPctText(r.gap), r.at ? localDate(r.at) : "",
-        yen(r.sale), r.saleUrl ? "[" + mdCell(r.saleShop).replace(/[[\]]/g, "") + "](" + r.saleUrl + ")" : "", signedYen(r.saleDiff)].join(" | ") + " |"));
+    const o = obj(opt), out = ["# プレ値レーダー ランキング（" + localTime(o.now || Date.now()) + " 時点）", "", mdCell(rankMeta(o, rk.base)), ""];
+    for (const [k, label] of boardLabels(rk.base)) {
+      out.push("## " + label + "（" + rk[k].length + "）", "", "| # | 品名 | JAN | 定価 | 買取価格 | 買取屋 | 差額 | 差（%） | 調べた日 | 販売価格（新品・最安） | 販売店 | 買取 − 販売 | 買取 − 販売（%） |", "|---:|---|---|---:|---:|---|---:|---:|---|---:|---|---:|---:|");
+      rk[k].forEach((r, i) => out.push("| " + [i + 1, mdCell(r.name), r.jan, yen(r.listPrice), yen(r.price), r.url ? "[" + mdCell(r.shop).replace(/[[\]]/g, "") + "](" + r.url + ")" : mdCell(r.shop), signedYen(r.listDiff), signedPctText(r.listGap), r.at ? localDate(r.at) : "",
+        yen(r.sale), r.saleUrl ? "[" + mdCell(r.saleShop).replace(/[[\]]/g, "") + "](" + r.saleUrl + ")" : "", signedYen(r.saleDiff), signedPctText(r.saleGap)].join(" | ") + " |"));
       out.push("");
     }
     out.push("_AI が調べた値です。まちがい・古い値があり得ます。売る前に店のページで確かめてください。_", "");
     return out.join("\n");
   }
   function rankJson(rk, opt) {
-    const o = obj(opt), row = (r, i) => ({ rank: i + 1, name: r.name, jan: r.jan || null, listPrice: r.listPrice, price: r.price, shop: r.shop, diff: r.diff, gapPct: r.gap, pct: r.pct,
+    // diff・gapPct・pct は差の基準によらず定価との差（前の形のまま）。販売価格との差は buyMinusSale・buyMinusSalePct（#140）
+    const o = obj(opt), row = (r, i) => ({ rank: i + 1, name: r.name, jan: r.jan || null, listPrice: r.listPrice, price: r.price, shop: r.shop, diff: r.listDiff, gapPct: r.listGap, pct: r.listPct,
       priceUrl: r.url || null, listUrl: r.listUrl || null, searchedAt: r.at ? new Date(r.at).toISOString() : null, searchedAtLocal: localTime(r.at),
-      salePrice: r.sale, saleShop: r.saleShop || null, saleUrl: r.saleUrl || null, buyMinusSale: r.saleDiff });
+      salePrice: r.sale, saleShop: r.saleShop || null, saleUrl: r.saleUrl || null, buyMinusSale: r.saleDiff, buyMinusSalePct: r.saleGap });
     return JSON.stringify({ app: "preradar", kind: "ranking", version: APP_VERSION, exportedAt: new Date(o.now || Date.now()).toISOString(),
-      sort: SORTS.some((s) => s[0] === o.sort) ? o.sort : "pct", shops: o.shops === undefined || allShops(o.shops) ? "all" : shopNames(validShops(o.shops)).split("、"), q: o.q || "",
+      sort: SORTS.some((s) => s[0] === o.sort) ? o.sort : "pct", base: validBase(rk.base), shops: o.shops === undefined || allShops(o.shops) ? "all" : shopNames(validShops(o.shops)).split("、"), q: o.q || "",
       over: rk.over.map(row), near: rk.near.map(row) }, null, 2) + "\n";
   }
 
@@ -898,7 +920,7 @@
     RETAILERS, SALE_NG_HOSTS, TRUSTED_SELLERS, saleSiteOf, trustedSeller, saleOf, saleLabel, bestSale,
     validModel, validKey, buildRequest, readReply, readSources, readJsonBlock, safeUrl, amount, price, janOf,
     SYSTEM, researchText, normItem, parseReply, itemKey, mergeItems, loadItem,
-    bestOffer, diffOf, pctOf, gapPctOf, rowOf, SORTS, rank, searchItems, yen, signedYen, pctText, signedPctText, localDate,
+    bestOffer, diffOf, pctOf, gapPctOf, BASES, BASE_DEFAULT, validBase, baseWord, boardLabels, rowOf, SORTS, rank, searchItems, yen, signedYen, pctText, signedPctText, localDate,
     toCsv, csvCell, fileName, esc,
     MAX_RUNS, runOf, loadRun, localTime, runsText, runsMarkdown, runsJson, rankText, rankMarkdown, rankJson,
     buildHistory, historyOf, niceTicks, pointText, sparkSvg, chartSvg, PRICES, costOf, usd, newId,

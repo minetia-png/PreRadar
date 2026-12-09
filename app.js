@@ -69,7 +69,8 @@
   // ---- 状態 ----
   // agg: ランキングの横のリンク先（#109）。shops: 使う買取屋の id の並び（#110。既定は全部）
   // shopsKnown: 選びを置いたときに一覧にあった店（#130。あとで一覧に足した店を、チェックした形で足すため）
-  let settings = { apiKey: "", model: C.DEFAULT_MODEL, agg: C.AGG_DEFAULT, shops: C.SHOP_IDS.slice(), shopsKnown: C.SHOP_IDS.slice() };
+  // base: ランキングの差の基準（#140）。"list" ＝ 定価との差（既定）、"sale" ＝ 販売価格との差
+  let settings = { apiKey: "", model: C.DEFAULT_MODEL, agg: C.AGG_DEFAULT, shops: C.SHOP_IDS.slice(), shopsKnown: C.SHOP_IDS.slice(), base: C.BASE_DEFAULT };
   let spend = { usd: 0, calls: 0 };
   let items = [];
   let runs = [];           // 調べた記録（#111）。新しい順
@@ -333,43 +334,50 @@
   function saleCell(r) {
     if (!r.sale) return '<td class="num note" title="信用できる店の新品の販売価格が見つかっていません">—</td>';
     const cls = r.saleDiff > 0 ? " up" : " down";
-    const tip = r.saleShop + (r.sales > 1 ? " ほか " + (r.sales - 1) + " 店" : "") + "／買取との差 " + C.signedYen(r.saleDiff);   // 1 行のときは下の小さな行を隠すので、ポインターを置くと出す
+    const sd = C.signedYen(r.saleDiff) + "・" + C.signedPctText(r.saleGap);   // 差（%）は #140 で足した（差額 ÷ 販売価格）
+    const tip = r.saleShop + (r.sales > 1 ? " ほか " + (r.sales - 1) + " 店" : "") + "／買取との差 " + sd;   // 1 行のときは下の小さな行を隠すので、ポインターを置くと出す
     return '<td class="num sale" title="' + esc(tip) + '">' + (r.saleUrl ? '<a href="' + esc(r.saleUrl) + '" target="_blank" rel="noopener noreferrer">' + esc(C.yen(r.sale)) + "</a>" : esc(C.yen(r.sale))) +
-      "<small>" + esc(r.saleShop) + (r.sales > 1 ? " ほか " + (r.sales - 1) + " 店" : "") + '</small><small class="' + cls.trim() + '" title="いちばん高い買取 − いちばん安い販売">買取との差 ' + esc(C.signedYen(r.saleDiff)) + "</small></td>";
+      "<small>" + esc(r.saleShop) + (r.sales > 1 ? " ほか " + (r.sales - 1) + " 店" : "") + '</small><small class="' + cls.trim() + '" title="いちばん高い買取 − いちばん安い販売">買取との差 ' + esc(sd) + "</small></td>";
   }
   // キーワードでしぼり、使う買取屋（#110）の買取価格だけを残した品。{ items, hidden }（hidden: 選んだ店の買取価格が無くて外した品の数）
   const shownItems = () => C.pickShops(C.searchItems(items, ui.q), settings.shops);
-  const BOARDS = [["over", "🔥 定価超え"], ["near", "🎯 定価に近い"]];
+  // 表の名前は差の基準（#140）で変わる: 🔥 定価超え・🎯 定価に近い ／ 🔥 販売価格超え・🎯 販売価格に近い
+  const BOARD_ICONS = { over: "🔥 ", near: "🎯 " };
   const LOOKS = [["one", "1 行で"], ["all", "全部出す"]];   // #120
   function renderRank() {
     $("listBox").hidden = !!ui.open;
     $("detail").hidden = !ui.open;
     if (ui.open) { renderDetail(); return; }
-    const pk = shownItems();
-    const rk = C.rank(pk.items, 0, ui.sort);
-    $("boardChips").innerHTML = chipsHtml(BOARDS.map(([id, label]) => [id, label + "（" + (id === "over" ? rk.overAll : rk.nearAll) + "）"]), ui.board, "data-board");
+    const pk = shownItems(), base = C.validBase(settings.base), word = C.baseWord(base);
+    const rk = C.rank(pk.items, 0, ui.sort, base);
+    $("boardChips").innerHTML = chipsHtml(C.boardLabels(base).map(([id, label]) => [id, BOARD_ICONS[id] + label + "（" + (id === "over" ? rk.overAll : rk.nearAll) + "）"]), ui.board, "data-board");
     $("sortChips").innerHTML = "<small>並べ順</small>" + chipsHtml(C.SORTS, ui.sort, "data-sort") +
       '<small class="lookHead">見え方</small>' + chipsHtml(LOOKS, ui.look, "data-look");
     $("rankTable").classList.toggle("oneLine", ui.look === "one");
     const list = ui.board === "over" ? rk.over : rk.near;
     const total = ui.board === "over" ? rk.overAll : rk.nearAll;
-    const by = ui.sort === "diff" ? "差額（円）" : "差（%。差額 ÷ 定価）";
-    $("rankSum").textContent = (ui.board === "over" ? "買取価格が定価より高い品を、" + by + "の大きい順に。" : "買取価格が定価以下の品を、" + by + "で定価に近い順に。") +
+    const w = base === "sale" ? "いちばん安い販売価格（新品）" : "定価";
+    const by = ui.sort === "diff" ? "差額（円）" : "差（%。差額 ÷ " + word + "）";
+    $("rankSum").textContent = (ui.board === "over" ? "買取価格が" + w + "より高い品を、" + by + "の大きい順に。" : "買取価格が" + w + "以下の品を、" + by + "で" + word + "に近い順に。") +
       (total > list.length ? "上位 " + list.length + " 品（全部で " + total + " 品）。" : "") +
-      (rk.lacking ? "　定価が分からず並べていない品が " + rk.lacking + " 品あります（下）。" : "") +
+      (rk.lacking ? "　" + (base === "sale" ? "販売価格が見つかっておらず" : "定価が分からず") + "並べていない品が " + rk.lacking + " 品あります（下）。" : "") +
+      (base === "sale" ? "　⚖️ 差の基準は販売価格です（⚙️ 設定）。" : "") +
       (C.allShops(settings.shops) ? "" : "　🏪 使う買取屋を " + settings.shops.length + " / " + C.SHOP_IDS.length + " に絞っています（⚙️ 設定）" +
         (pk.hidden ? "。選んだ店の買取価格が無くて外した品が " + pk.hidden + " 品あります。" : "。"));
     $("aggHead").textContent = (C.AGGS.find((a) => a[0] === settings.agg) || C.AGGS[0])[1];
+    $("diffHead").textContent = base === "sale" ? "販売との差" : "差額";
+    $("diffHead").title = "買取価格 − " + (base === "sale" ? "いちばん安い販売価格（新品）" : "定価");
+    $("gapHead").title = "差額 ÷ " + word;
     const hist = C.buildHistory(runs, settings.shops), byId = new Map(items.map((it) => [it.id, it]));
     $("rankBody").innerHTML = list.length ? list.map((r, i) =>
       "<tr><td class=\"num\">" + (i + 1) + '</td><td class="nameCell"><button type="button" class="link" data-item="' + esc(r.id) + '" title="' + esc(r.name) + '">' + esc(r.name) + "</button></td>" +
-      '<td class="num">' + esc(C.yen(r.listPrice)) + "</td>" + saleCell(r) + '<td class="num">' + esc(C.yen(r.price)) + '</td><td class="num ' + pctClass(r) + '">' + esc(C.signedYen(r.diff)) +
-      '</td><td class="num ' + pctClass(r) + '" title="定価の ' + esc(C.pctText(r.pct)) + '"><b>' + esc(C.signedPctText(r.gap)) + "</b><small>" + esc(C.pctText(r.pct)) + "</small></td><td class=\"shopCell\" title=\"" + esc(r.shop + (r.shops > 1 ? " ほか " + (r.shops - 1) + " 店" : "")) + "\"><span class=\"shopName\">" + esc(r.shop) + "</span>" + (r.shops > 1 ? "<small>ほか " + (r.shops - 1) + " 店</small>" : "") + "</td>" +
+      (r.listPrice ? '<td class="num">' + esc(C.yen(r.listPrice)) + "</td>" : '<td class="num note" title="定価が分かりません">—</td>') + saleCell(r) + '<td class="num">' + esc(C.yen(r.price)) + '</td><td class="num ' + pctClass(r) + '">' + esc(C.signedYen(r.diff)) +
+      '</td><td class="num ' + pctClass(r) + '" title="' + esc(word) + 'の ' + esc(C.pctText(r.pct)) + '"><b>' + esc(C.signedPctText(r.gap)) + "</b><small>" + esc(C.pctText(r.pct)) + "</small></td><td class=\"shopCell\" title=\"" + esc(r.shop + (r.shops > 1 ? " ほか " + (r.shops - 1) + " 店" : "")) + "\"><span class=\"shopName\">" + esc(r.shop) + "</span>" + (r.shops > 1 ? "<small>ほか " + (r.shops - 1) + " 店</small>" : "") + "</td>" +
       aggCell(r.jan) + sparkCell(r, hist, byId.get(r.id)) + "</tr>").join("")   // 推移はいちばん右（#120）
       : '<tr><td colspan="10" class="note">' + (!items.length ? "まだ品がありません。📡 しらべる で調べると、ここに並びます"
         : !settings.shops.length ? "使う買取屋が 1 つも選ばれていません（⚙️ 設定で選んでください）" : "この表に入る品がありません") + "</td></tr>";
-    const lack = pk.items.filter((it) => !C.rowOf(it));
-    $("listMsg").innerHTML = lack.length ? "定価が分からない品: " + lack.slice(0, 30).map((it) => '<button type="button" class="link" data-item="' + esc(it.id) + '">' + esc(it.name) + "</button>").join("、") : "";
+    const lack = pk.items.filter((it) => !C.rowOf(it, base));
+    $("listMsg").innerHTML = lack.length ? (base === "sale" ? "販売価格が見つかっていない品（🔁 調べ直すと入ることがあります）: " : "定価が分からない品: ") + lack.slice(0, 30).map((it) => '<button type="button" class="link" data-item="' + esc(it.id) + '">' + esc(it.name) + "</button>").join("、") : "";
     for (const id of ["outCsv", "outText", "outMd", "outJson"]) $(id).disabled = !rk.over.length && !rk.near.length;
   }
   $("boardChips").addEventListener("click", (e) => {
@@ -396,10 +404,10 @@
     renderRank();
     $("main").scrollTop = 0;
   });
-  $("outCsv").addEventListener("click", () => saveFile(C.toCsv(C.rank(shownItems().items, 0, ui.sort)), C.fileName("preradar_" + C.localDate(Date.now()), "csv"), "text/csv", $("listMsg")));
-  // 今の表（キーワード・使う買取屋・並べ順のまま）を、メールに貼る文・Markdown・JSON に（#111）
+  // 今の表（キーワード・使う買取屋・並べ順・差の基準〔#140〕のまま）を、CSV・メールに貼る文・Markdown・JSON に（#111）
   const rankOpt = () => ({ now: Date.now(), sort: ui.sort, shops: settings.shops, q: ui.q.trim() });
-  const nowRank = () => C.rank(shownItems().items, 0, ui.sort);
+  const nowRank = () => C.rank(shownItems().items, 0, ui.sort, settings.base);
+  $("outCsv").addEventListener("click", () => saveFile(C.toCsv(nowRank()), C.fileName("preradar_" + C.localDate(Date.now()), "csv"), "text/csv", $("listMsg")));
   $("outText").addEventListener("click", () => copyText(C.rankText(nowRank(), rankOpt()), $("listMsg")));
   $("outMd").addEventListener("click", () => saveFile(C.rankMarkdown(nowRank(), rankOpt()), C.fileName("preradar_rank_" + C.localDate(Date.now()), "md"), "text/markdown", $("listMsg")));
   $("outJson").addEventListener("click", () => saveFile(C.rankJson(nowRank(), rankOpt()), C.fileName("preradar_rank_" + C.localDate(Date.now()), "json"), "application/json", $("listMsg")));
@@ -494,7 +502,7 @@
     if (!s) return '<div class="card"><small>いちばん安い販売（新品）</small><b>なし</b><small>信用できる店の新品の値段は見つかっていません</small></div>';
     const d = best.price ? C.diffOf(best.price, s.price) : null;
     return '<div class="card' + (d === null ? "" : d > 0 ? " up" : " down") + '"><small>いちばん安い販売（新品）</small><b>' + esc(C.yen(s.price)) + "</b><small>" + esc(C.saleLabel(s)) + "</small>" +
-      (d === null ? "" : "<small>買取との差 " + esc(C.signedYen(d)) + "</small>") + linkHtml(s.url, "↗ 見たページ") + "</div>";
+      (d === null ? "" : "<small>買取との差 " + esc(C.signedYen(d)) + "・" + esc(C.signedPctText(C.gapPctOf(best.price, s.price))) + "</small>") + linkHtml(s.url, "↗ 見たページ") + "</div>";
   }
   function salesTableHtml(it, best) {
     const sales = (it.sales || []).slice().sort((a, b) => a.price - b.price);
@@ -629,6 +637,8 @@
     if (!known) $("modelOther").value = settings.model;
     $("aggPick").innerHTML = C.AGGS.map((a) => '<option value="' + esc(a[0]) + '">' + esc(a[1]) + (a[0] === C.AGG_DEFAULT ? "（既定）" : "") + "</option>").join("");
     $("aggPick").value = C.validAgg(settings.agg);
+    $("basePick").innerHTML = C.BASES.map((b) => '<option value="' + esc(b[0]) + '">' + esc(b[1]) + (b[0] === C.BASE_DEFAULT ? "（既定）" : "") + "</option>").join("");
+    $("basePick").value = C.validBase(settings.base);
     renderShops();
     $("spendNow").textContent = C.usd(spend.usd) + "（" + spend.calls + " 回。返事に付く使ったトークン数と検索の回数から、この端末で数えた概算。本当の請求は Anthropic の Console で）";
     $("itemsNow").textContent = items.length + " 品（" + C.MAX_ITEMS + " 品まで。超えると古い品から落とします）";
@@ -689,6 +699,11 @@
   });
   $("aggPick").addEventListener("change", async () => {
     settings.agg = C.validAgg($("aggPick").value);
+    await saveSettings();
+  });
+  // ランキングの差の基準（#140）。ランキングへ戻ったときに、選んだ基準で並べ直す
+  $("basePick").addEventListener("change", async () => {
+    settings.base = C.validBase($("basePick").value);
     await saveSettings();
   });
   $("modelOther").addEventListener("change", async () => {
@@ -792,7 +807,7 @@
     watchUpdate();
     touchIcon();
     const s = await get("kv", "settings").catch(() => null);
-    if (s && typeof s === "object") settings = { apiKey: typeof s.apiKey === "string" ? s.apiKey : "", model: C.validModel(s.model) ? s.model : C.DEFAULT_MODEL, agg: C.validAgg(s.agg), shops: C.loadShops(s.shops, s.shopsKnown), shopsKnown: C.SHOP_IDS.slice() };
+    if (s && typeof s === "object") settings = { apiKey: typeof s.apiKey === "string" ? s.apiKey : "", model: C.validModel(s.model) ? s.model : C.DEFAULT_MODEL, agg: C.validAgg(s.agg), shops: C.loadShops(s.shops, s.shopsKnown), shopsKnown: C.SHOP_IDS.slice(), base: C.validBase(s.base) };
     const sp = await get("kv", "spend").catch(() => null);
     if (sp && typeof sp === "object") spend = { usd: +sp.usd || 0, calls: +sp.calls || 0 };
     items = ((await all("items").catch(() => [])) || []).map(C.loadItem).filter(Boolean);

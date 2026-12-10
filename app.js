@@ -786,7 +786,7 @@
     b.type = "button";
     b.id = "updateBar";
     b.className = "updateBar";
-    b.textContent = "🆕 新しい版があります。押すと更新します";
+    b.textContent = "🆕 新しいバージョンがあります。押すと更新します";
     b.addEventListener("click", () => location.reload());
     document.body.appendChild(b);
   }

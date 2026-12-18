@@ -8,7 +8,7 @@
   "use strict";
 
   // アプリのバージョン。sw.js の VERSION と同じ文字にする（テストで確かめる）。中身を変えたら両方を上げる。
-  const APP_VERSION = "crypto_lab_preradar-v17";
+  const APP_VERSION = "crypto_lab_preradar-v18";
   function parseSwVersion(text) {
     const m = /const VERSION = "([^"]+)"/.exec(String(text || ""));
     return m ? m[1] : null;
@@ -36,7 +36,8 @@
   const SEARCH_USD = 0.01;
   // 検索から外すサイト。買取価格の比較サイトは、規約で機械的な取得（AI による収集を含む）・無断の再利用を禁じているので、AI には読ませない
   // （2026-12-05 に各サイトの規約を読んだ）。人が自分で開いて確かめるためのリンク（CHECK_LINKS）だけを持つ。
-  const BLOCKED_DOMAINS = ["kaitorix.app", "kaitori-search.app", "kaitori.app"];
+  // 買取相場チャート（#177、2026-12-19）は規約のページが見当たらなかったが、ほかの比較サイトと同じく外す（AI には買取屋の店のページを読ませる）。
+  const BLOCKED_DOMAINS = ["kaitorix.app", "kaitori-search.app", "kaitori.app", "kaitori.tamacoin.net"];
   function searchTool() {
     return { type: "web_search_20250305", name: "web_search", max_uses: SEARCH_MAX_USES, blocked_domains: BLOCKED_DOMAINS.slice() };
   }
@@ -73,14 +74,16 @@
   const CHECK_LINKS = [
     ["買取X", "https://kaitorix.app/dp/{jan}"],
     ["買取サーチ", "https://kaitori-search.app/product/{jan}"],
-    ["買取ナビ", "https://kaitori.app/item/{jan}"]
+    ["買取ナビ", "https://kaitori.app/item/{jan}"],
+    // 買取相場チャート（Issue #177、2026-12-19。在庫帳のリンク先と同じ）: 品のページは /dp/{JAN}。載っていない JAN は「見つからない」のページになる
+    ["買取相場チャート", "https://kaitori.tamacoin.net/dp/{jan}"]
   ];
   function checkLinks(jan) {
     jan = janOf(jan);
     return jan ? CHECK_LINKS.map(([name, url]) => ({ name, url: url.replace("{jan}", jan) })) : [];
   }
   // ランキングの行の横に出す比較サイト（Issue #109）。設定で既定を選ぶ（在庫帳の「リンク先」と同じ id）。CHECK_LINKS と同じ順。
-  const AGG_IDS = ["kaitorix", "ksearch", "knavi"];
+  const AGG_IDS = ["kaitorix", "ksearch", "knavi", "tamacoin"];
   const AGG_DEFAULT = "kaitorix";
   const AGGS = AGG_IDS.map((id, i) => [id, CHECK_LINKS[i][0]]);
   function validAgg(id) { return AGG_IDS.includes(id) ? id : AGG_DEFAULT; }
@@ -185,7 +188,7 @@
     ["tsukumo", "ツクモ", ["tsukumo.co.jp"], false]
   ].map((x) => ({ id: x[0], name: x[1], hosts: x[2], market: x[3] }));
   // 使わない住所（価格の比較サイト・フリマ・オークション）。モールの住所より先に見る（auctions.yahoo.co.jp など）
-  const SALE_NG_HOSTS = ["kakaku.com", "price.com", "aucfan.com", "auctions.yahoo.co.jp", "paypayfleamarket.yahoo.co.jp", "mercari.com", "fril.jp", "rakuma.rakuten.co.jp", "fril.rakuten.co.jp", "2ndstreet.jp", "geo-online.co.jp", "surugaya.jp", "kaitorix.app", "kaitori-search.app", "kaitori.app"];
+  const SALE_NG_HOSTS = ["kakaku.com", "price.com", "aucfan.com", "auctions.yahoo.co.jp", "paypayfleamarket.yahoo.co.jp", "mercari.com", "fril.jp", "rakuma.rakuten.co.jp", "fril.rakuten.co.jp", "2ndstreet.jp", "geo-online.co.jp", "surugaya.jp", "kaitorix.app", "kaitori-search.app", "kaitori.app", "kaitori.tamacoin.net"];
   // モールで信用する販売元（NFKC・小文字・空白なしで含むか）。Amazon 本体・楽天ブックス・LOHACO・家電量販店の出店・メーカーの公式
   const TRUSTED_SELLERS = ["amazon.co.jp", "amazon", "アマゾン", "楽天ブックス", "rakutenbooks", "lohaco", "楽天ビック", "ビックカメラ", "biccamera", "ジョーシン", "joshin", "ヨドバシ", "yodobashi",
     "エディオン", "edion", "ケーズ", "ksdenki", "ノジマ", "nojima", "コジマ", "kojima", "ヤマダ", "yamada", "ソフマップ", "sofmap", "ツクモ", "tsukumo", "公式", "オフィシャル", "直営", "official"];

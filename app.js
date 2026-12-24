@@ -5,6 +5,7 @@
 "use strict";
 (function () {
   const C = window.CL_PRE;
+  const M = window.CL_CLAUDE;   // モデルの系統と版（claude_models.js）
   const $ = (id) => document.getElementById(id);
   const esc = C.esc;
 
@@ -70,7 +71,7 @@
   // agg: ランキングの横のリンク先（#109）。shops: 使う買取屋の id の並び（#110。既定は全部）
   // shopsKnown: 選びを置いたときに一覧にあった店（#130。あとで一覧に足した店を、チェックした形で足すため）
   // base: ランキングの差の基準（#140）。"list" ＝ 定価との差（既定）、"sale" ＝ 販売価格との差
-  let settings = { apiKey: "", model: C.DEFAULT_MODEL, agg: C.AGG_DEFAULT, shops: C.SHOP_IDS.slice(), shopsKnown: C.SHOP_IDS.slice(), base: C.BASE_DEFAULT };
+  let settings = { apiKey: "", model: C.DEFAULT_MODEL, modelV: M.MODEL_V, agg: C.AGG_DEFAULT, shops: C.SHOP_IDS.slice(), shopsKnown: C.SHOP_IDS.slice(), base: C.BASE_DEFAULT };
   let spend = { usd: 0, calls: 0 };
   let items = [];
   let runs = [];           // 調べた記録（#111）。新しい順
@@ -81,12 +82,15 @@
   const ui = { tab: "find", count: C.DEFAULT_COUNT, board: "over", sort: "pct", look: "one", q: "", open: null };
 
   // ---- AI に送る（ウェブ検索つき）。返すのは { text, sources } ----
+  /** 送る時に使うモデルの版（系統を選んでいれば、いちばん新しい版）。 */
+  const pickModel = () => M.resolve(settings.model, settings.apiKey);
   async function callAi(o) {
+    const model = o.model || await pickModel();   // 続きを頼む間も同じ版のまま（前の返事の考えは、同じモデルにしか返せない）
     let messages = o.messages.slice();
     let text = "", sources = [], done = [];   // done: 止まるまでに返ってきた中身（続きを頼むときに、そのまま付けて返す）
     // 検索が長いと、サーバーが途中で止めて（pause_turn）続きを待つ。止まった返事をそのまま付けて 3 回まで続きを頼む
     for (let round = 0; round < 4; round++) {
-      const r = C.buildRequest(settings, Object.assign({}, o, { messages }));
+      const r = C.buildRequest(Object.assign({}, settings, { model }), Object.assign({}, o, { messages }));
       let res;
       try {
         res = await fetch(r.url, { method: "POST", headers: r.headers, body: JSON.stringify(r.body), credentials: "omit", referrerPolicy: "no-referrer", cache: "no-store" });
@@ -117,15 +121,16 @@
     const known = count === 1 ? [] : items.slice().sort((a, b) => (b.at || 0) - (a.at || 0)).map((it) => it.name);
     // 調べる日（#119 の返事）。AI にはこの日にページを開いて確かめた値だけを頼み、返事もこの日の値だけを残す
     const today = C.localDate(Date.now());
-    const rep = await callAi({ system: C.SYSTEM, maxTokens: C.MAX_TOKENS, tools: C.researchTools(), messages: [{ role: "user", content: C.researchText(query, count, known, settings.shops, today) }] });
+    const model = await pickModel();
+    const rep = await callAi({ model, system: C.SYSTEM, maxTokens: C.MAX_TOKENS, tools: C.researchTools(), messages: [{ role: "user", content: C.researchText(query, count, known, settings.shops, today) }] });
     const got = C.parseReply(rep.text, today);
     const before = new Map(items.map((it) => [it.id, it]));
-    items = C.mergeItems(items, got.items, { at: Date.now(), model: settings.model });
+    items = C.mergeItems(items, got.items, { at: Date.now(), model });
     const keys = new Set(got.items.map(C.itemKey));
     const ids = [];
     for (const it of items) if (keys.has(C.itemKey(it))) { ids.push(it.id); await put("items", it); }
     for (const id of before.keys()) if (!items.some((it) => it.id === id)) await del("items", id);   // 上限で落ちた古い品
-    await keepRun(C.runOf(got, { at: Date.now(), query, count, model: settings.model, shops: settings.shops, sources: rep.sources }));
+    await keepRun(C.runOf(got, { at: Date.now(), query, count, model, shops: settings.shops, sources: rep.sources }));
     return { ids, note: got.note, sources: rep.sources, old: got.old || 0 };
   }
   /** 調べた記録（#111）を 1 つ足す。上限を超えたら古い記録から落とす。残せなくても、調べた品は捨てない。 */
@@ -735,7 +740,7 @@
   });
 
   // ---- 最新か確かめる（モジカメ・たびすけと同じ形）----
-  const PAGE_FILES = ["./", "index.html", "core.js", "app.js", "style.css", "manifest.webmanifest", "icon.svg", "icon-maskable.svg"];
+  const PAGE_FILES = ["./", "index.html", "claude_models.js", "core.js", "app.js", "style.css", "manifest.webmanifest", "icon.svg", "icon-maskable.svg"];
   $("checkVer").addEventListener("click", async () => {
     const msg = $("verMsg");
     if (location.protocol === "file:") { msg.textContent = "📁 ファイルから開いているので確かめられません"; return; }
@@ -812,7 +817,7 @@
     watchUpdate();
     touchIcon();
     const s = await get("kv", "settings").catch(() => null);
-    if (s && typeof s === "object") settings = { apiKey: typeof s.apiKey === "string" ? s.apiKey : "", model: C.validModel(s.model) ? s.model : C.DEFAULT_MODEL, agg: C.validAgg(s.agg), shops: C.loadShops(s.shops, s.shopsKnown), shopsKnown: C.SHOP_IDS.slice(), base: C.validBase(s.base) };
+    if (s && typeof s === "object") settings = { apiKey: typeof s.apiKey === "string" ? s.apiKey : "", model: M.loadModel(s), modelV: M.MODEL_V, agg: C.validAgg(s.agg), shops: C.loadShops(s.shops, s.shopsKnown), shopsKnown: C.SHOP_IDS.slice(), base: C.validBase(s.base) };
     const sp = await get("kv", "spend").catch(() => null);
     if (sp && typeof sp === "object") spend = { usd: +sp.usd || 0, calls: +sp.calls || 0 };
     items = ((await all("items").catch(() => [])) || []).map(C.loadItem).filter(Boolean);

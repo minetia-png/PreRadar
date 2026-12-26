@@ -11,7 +11,7 @@
   const M = typeof module !== "undefined" && module.exports ? require("./claude_models.js") : root.CL_CLAUDE;
 
   // アプリのバージョン。sw.js の VERSION と同じ文字にする（テストで確かめる）。中身を変えたら両方を上げる。
-  const APP_VERSION = "crypto_lab_preradar-v20";
+  const APP_VERSION = "crypto_lab_preradar-v21";
   function parseSwVersion(text) {
     const m = /const VERSION = "([^"]+)"/.exec(String(text || ""));
     return m ? m[1] : null;
@@ -814,13 +814,23 @@
     })(v, 0);
     return "json";
   }
+  // CSV の 1 行を分ける。"…" の中のコンマでは分けない（前は「"A,B",3」で数の列がずれた。#201）。引用符が閉じていない行は、ただのコンマで分ける
+  function splitCsv(line) {
+    const out = [""];
+    let q = false;
+    for (const c of line) {
+      if (c === '"') q = !q;
+      if (c === "," && !q) out.push(""); else out[out.length - 1] += c;
+    }
+    return q ? line.split(",") : out;
+  }
   /** 表（CSV・タブ区切り・Markdown の表）か文の行から集める。見出しの行に「JAN」「コード」と「品名」があれば、その列を使う。無ければ行の中の JAN を全部拾う。 */
   function candsFromText(text, put) {
     let col = null;   // { jan, name, qty }
     for (const raw of String(text).replace(/^﻿/, "").split(/\r?\n/)) {
       const line = raw.trim();
       if (!line || /^\|?\s*:?-{2,}/.test(line)) continue;
-      const cells = (line.includes("|") ? line.replace(/^\||\|$/g, "").split("|") : line.includes("\t") ? line.split("\t") : line.split(",")).map((c) => c.trim().replace(/^"|"$/g, "").replace(/""/g, '"').replace(/^'/, ""));
+      const cells = (line.includes("|") ? line.replace(/^\||\|$/g, "").split("|") : line.includes("\t") ? line.split("\t") : splitCsv(line)).map((c) => c.trim().replace(/^"|"$/g, "").replace(/""/g, '"').replace(/^'/, ""));
       const head = cells.map((c) => c.normalize("NFKC").toLowerCase());
       const ji = head.findIndex((c) => c === "jan" || c === "コード" || c === "janコード" || c === "code");
       if (ji >= 0 && !cells.some((c) => candJan(c))) {
